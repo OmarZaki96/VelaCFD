@@ -305,6 +305,7 @@ public:
 
 private:
     Array<scalar> p0_;
+    std::unique_ptr<Function1<scalar>> p0Fn_;  // p given as a Function1
     std::string phiName_, rhoName_, UName_, alphaName_;
     double alphaMin_ = 1;
 };
@@ -406,6 +407,7 @@ public:
 private:
     std::string fieldName_, pName_ = "p";
     scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
+    bool allowDesorption_ = true;  // OpenFOAM v2606
     Array<scalar> thickness_;
     Array<label> cells_;
     mutable Array<scalar> dfldp_, mass_;
@@ -553,10 +555,19 @@ class ExternalWallHeatFluxTemperaturePatchField : public MixedPatchField<scalar>
 public:
     ExternalWallHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // qrPrevious when qr is not none (written back for restarts).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
 
 private:
     int mode_ = 0;  // 0 power, 1 flux, 2 coefficient
+    // The radiative flux qr (a radiation model's field) relaxed against its
+    // value at the previous update: qr = r*qr + (1 - r)*qrPrevious.
+    std::string qrName_ = "none";
+    scalar qrRelaxation_ = 1;
+    Array<scalar> qrPrevious_;
     std::unique_ptr<Function1<scalar>> Q_, Ta_;
+    // OpenFOAM 13/14: q (and OpenFOAM 13's h) as Function1s of time.
+    std::unique_ptr<Function1<scalar>> qF1_, hF1_;
     Array<scalar> q_, h_;
     // OpenFOAM v2412: h is a PatchFunction1; a coded one is evaluated at
     // every update (it may look up the temperature itself).
@@ -564,6 +575,13 @@ private:
     std::string fieldName_;
     scalar area_ = 0, solidRes_ = 0;
     scalar emissivity_ = 0, relaxation_ = 1;
+    // A restart (refValue/refGradient/valueFraction written): OpenFOAM keeps
+    // the written face values until the first update, which then relaxes
+    // against the written coefficients. They wait here until that update.
+    bool pendingCoeffs_ = false;
+    // OpenFOAM 13/14 externalTemperature: Q, q and h combine.
+    bool foundation_ = false;
+    std::vector<scalar> pendRefValue_, pendRefGrad_, pendValueFraction_;
 };
 
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
@@ -707,6 +725,10 @@ public:
     enum class Model { constant, timeVarying, dynamic };
     AlphaContactAnglePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     void evaluate(const scalar* internal, scalar* boundary) const override;
+    // OpenFOAM's fixedGradient snGrad: the stored gradient, not the face
+    // value's. They differ where the alpha limit clipped the face value, and
+    // the gradient's wall value (so the next stored gradient) follows it.
+    bool snGradFromValue() const override { return false; }
     Model model() const { return model_; }
     // The angle in degrees at time t for the constant and time-varying
     // models (the dynamic model's static angle theta0).
@@ -727,6 +749,10 @@ private:
     // constructor (the fixed-gradient value of the cells), not the
     // (unset) boundary storage.
     mutable bool faceValueSet_ = false;
+
+public:
+    // A mesh change's mapped gradient (OpenFOAM's autoMap of gradient_).
+    void restoreGradient(const std::vector<scalar>& g) { refGrad().assign(g); }
 };
 
 // variableHeightFlowRate (phase fraction): where the flux enters
@@ -1243,6 +1269,12 @@ public:
     // OpenFOAM 13 constructs it with valueFraction 1: before the first
     // update an assignment leaves the profile (refValue).
     void assign(const T* values, T* boundary) const override;
+    // v2412 writes initABL false once the condition is constructed (the
+    // value then comes from the file on a restart).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override {
+        if (!v2412_) return {};
+        return {{"initABL", "0"}};
+    }
 
 private:
     std::vector<T> profile() const;
@@ -1280,6 +1312,36 @@ private:
     // OpenFOAM v2412: an expression uniformValue is a patch expression.
     std::unique_ptr<PatchExpression<T>> patchExpr_;
     bool set_ = false;
+};
+
+// timeVaryingMassSorption (OpenFOAM v2412, scalar): a fixed value that
+// adsorbs from and desorbs to the adjacent cells, an explicit Euler step of
+// the old-time value per update:
+//   value = value0 + (kabs w max(cI - cp, 0) - kdes max(cp - cI, 0)) dt,
+//   w = max(1 - cp/max, 0),
+// cp the current value, cI the adjacent cell values. source() is the rate's
+// negative (the cells' gain), which the v2412 interfaceOxideRate model adds
+// to its mass transfer. Euler or CrankNicolson ddt only (backward refused).
+class TimeVaryingMassSorptionPatchField : public MixedPatchField<scalar> {
+public:
+    TimeVaryingMassSorptionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // -kabs w max(cI - cp, 0) + kdes max(cp - cI, 0) of the current value
+    // and the given internal (cell) values.
+    void source(const scalar* internal, scalar* out) const;
+    // A sub-cycle of the time step (OpenFOAM subCycle): each sub-step's
+    // old-time value is the value at its start and its time step is dt.
+    // endSubCycle: the next update takes the current value as old again
+    // (the field's time index is the last sub-step's).
+    void beginSubStep(scalar dt);
+    void endSubCycle();
+
+private:
+    scalar kabs_ = 0, max_ = 1, kdes_ = 0;
+    Array<scalar> value0_;
+    long long timeIndex_ = -1;
+    scalar subDt_ = -1;
 };
 
 // fixedMean: fixed value equal to the adjacent cell values, scaled (or, when
@@ -1757,10 +1819,24 @@ public:
     // codedFixedValue starts from `value`; codedMixed, like mixed, from its
     // refValue, refGradient and valueFraction entries.
     bool initialValueFromFile() const override { return !mixed_; }
+    // codedFixedValue's code sets the face values (operator==) when the
+    // condition updates, as fixedValue-derived conditions do; codedMixed's
+    // sets the mixed parameters, evaluated later.
+    bool valueSetOnUpdate() const override { return !mixed_; }
+    // OpenFOAM runs the code in a separate "redirect" condition with its
+    // own updated flag: updateCoeffs() runs it only if that flag is clear
+    // (else copies what it set last), and evaluate() first evaluates the
+    // redirect condition (the code if not updated, then the flag cleared).
+    // So the momentum predictor of every step after the first sees the
+    // values the code set at the last evaluation of the step before.
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    void initEvaluate(const PatchUpdateArgs& args) override;
 
 private:
+    void runCode(const PatchUpdateArgs& args);
+    void uploadCoded();
     bool mixed_;
+    bool redirectUpdated_ = false;
     void* entry_ = nullptr;  // coded::EntryFunction
     std::string name_, fieldName_;
     std::vector<double> Cf_, Sf_, magSf_, deltaCoeffs_, internal_, values_, refValue_, refGrad_, valueFraction_;

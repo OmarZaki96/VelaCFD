@@ -28,6 +28,9 @@ struct TopoContext {
     // they are not geometry->cellCentres: OpenFOAM v2412 moves them with a
     // source's solidBodyMotionFunction (fvOptions selectionMode geometric).
     const std::vector<Vec3>* cellCentres = nullptr;
+    // The case directory's name (OpenFOAM's default surfaceName of
+    // searchableSurfaceToCell, shown in its log line).
+    std::string caseName;
 };
 
 // Kind of set a source type adds to; throws an UnsupportedError naming the
@@ -51,6 +54,8 @@ std::string removingMessage(const std::string& type, std::string line);
 std::string takeAfterMessage();
 
 std::string esi2412Message(std::string line);
+// OpenFOAM 13 wording of the same messages (topoSet and setFields).
+std::string foundation13Message(std::string line);
 
 // Zone-set sources: setToCellZone, setToFaceZone, setsToFaceZone,
 // faceZoneToFaceZone and setToPointZone (dictionary keys as topoSetDict

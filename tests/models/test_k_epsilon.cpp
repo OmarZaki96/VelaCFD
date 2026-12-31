@@ -107,7 +107,7 @@ void testSetValues() {
     M.setValues(Array<scalar>(mask), Array<scalar>(val));
     linalg::SolverControls sc;
     sc.solver = "PBiCGStab";
-    sc.preconditioner = "DILU";
+    sc.preconditioner = "DIC";  // the laplacian is symmetric: OpenFOAM stops on DILU
     sc.tolerance = vela::test::tol(1e-14, 1e-7);
     sc.relTol = 0;
     sc.maxIter = 1000;

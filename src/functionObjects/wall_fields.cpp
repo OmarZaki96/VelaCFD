@@ -229,6 +229,9 @@ void WallFunctionObject::makeFields() {
         y_.assign(models::nearWallDistance(host_.polyMesh(), ctx.mesh().hostGeometry().cellCentres));
         yPlus_ = std::make_unique<fv::volScalarField>(ctx, phase_.empty() ? "yPlus" : "yPlus." + phase_, scalar(0),
                                                       "calculated");
+        // OpenFOAM stores the field and computes it at every execution: a
+        // later function object (DMD of yPlus) reads the current values.
+        publish(*yPlus_);
     } else if (kind_ == Kind::wallHeatFlux) {
         q_ = std::make_unique<fv::volScalarField>(ctx, phase_.empty() ? "wallHeatFlux" : "wallHeatFlux." + phase_,
                                                   scalar(0), "calculated");
@@ -252,6 +255,7 @@ void WallFunctionObject::releaseMesh() {
 }
 
 void WallFunctionObject::execute() {
+    if (kind_ == Kind::yPlus) computeYPlus();
     if (kind_ == Kind::wallHeatFlux && io::v2412Dialect()) {
         computeWallHeatFlux();
         reportWallHeatFlux();
@@ -478,7 +482,25 @@ void WallFunctionObject::computeWallHeatFlux() {
     const fv::volScalarField alphaEff = alphat ? th.alphaEff(*alphat) : th.alphahe();
     const label nInt = ctx.nInternalFaces();
     const fv::volScalarField* qr = host_.findScalarField(qrName_);
-    for (label i : patches_) {
+    // v1912 sets the field on every patch that is not coupled (the patches
+    // entry only selects what is reported); v2412 and OpenFOAM 13 on the
+    // selected patches only.
+    std::vector<label> fieldPatches = patches_;
+    if (!io::foundationDialect() && io::esiVersion() < 2412) {
+        fieldPatches.clear();
+        for (label i = 0; i < static_cast<label>(pl.size()); ++i)
+            if (pl[i].type != "empty" && !th.he().patchField(i).coupled()) fieldPatches.push_back(i);
+    }
+    for (label i : fieldPatches) {
+        // The extra v1912 patches (inlets, outlets): snGrad from a mixed
+        // energy condition's coefficients, as OpenFOAM's mixed snGrad (zero
+        // on an inletOutlet's outflow faces).
+        const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&th.he().patchField(i));
+        if (mp && pl[i].size > 0 && std::find(patches_.begin(), patches_.end(), i) == patches_.end())
+            wallHeatFluxMixedPatch(ctx.view(), pl[i].start - nInt, pl[i].size, th.he().internal().data(),
+                                   mp->valueFraction().data(), mp->refValue().data(), mp->refGrad().data(),
+                                   alphaEff.boundary().data(), q_->boundary().data());
+        else
         wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, th.he().internal().data(),
                           th.he().boundary().data(), alphaEff.boundary().data(), q_->boundary().data());
         if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());

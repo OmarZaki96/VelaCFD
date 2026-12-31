@@ -1,0 +1,66 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       polyBoundaryMesh;
+    location    "constant/wallFilmRegion/polyMesh";
+    object      boundary;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+5
+(
+    walls
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          40;
+        startFace       372;
+    }
+    cubeFaces_top
+    {
+        type            patch;
+        nFaces          96;
+        startFace       412;
+    }
+    region0_to_wallFilmRegion_cubeFaces
+    {
+        type            mappedWall;
+        inGroups        1(wall);
+        nFaces          96;
+        startFace       508;
+        sampleMode      nearestPatchFace;
+        sampleRegion    region0;
+        samplePatch     region0_to_wallFilmRegion_cubeFaces;
+        offsetMode      uniform;
+        offset          (3.180326373e-17 2.153948316e-17 1.879283766e-17);
+    }
+    floorFaces_top
+    {
+        type            patch;
+        nFaces          100;
+        startFace       604;
+    }
+    region0_to_wallFilmRegion_floorFaces
+    {
+        type            mappedWall;
+        inGroups        1(wall);
+        nFaces          100;
+        startFace       704;
+        sampleMode      nearestPatchFace;
+        sampleRegion    region0;
+        samplePatch     region0_to_wallFilmRegion_floorFaces;
+        offsetMode      uniform;
+        offset          (3.781697178e-17 4.156397448e-17 0);
+    }
+)
+
+// ************************************************************************* //

@@ -1,0 +1,3 @@
+# AMI                    
+# Time                   	Patch                    	nbr_patch                	src_min_weight           	src_max_weight           	src_average_weight       	src_min_neighbours       	src_max_neighbours       	src_average_neighbours   	tgt_min_weight           	tgt_max_weight           	tgt_average_weight       	tgt_min_neighbours       	tgt_max_neighbours       	tgt_average_neighbours   
+0	AMI1	AMI2	9.40586003670923043e-01	1.75894621400643492e+00	1.17694132322387235e+00	1	5	2.86111111111111116e+00	1.01675277404608644e+00	1.74356106166063540e+00	1.24992557722853626e+00	4	8	4.90476190476190510e+00	

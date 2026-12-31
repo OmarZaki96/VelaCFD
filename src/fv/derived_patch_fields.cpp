@@ -3,6 +3,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -50,7 +51,11 @@ VELA_HD inline void setCmpt(SymmTensorGrad& v, int d, scalar x) { FieldTraits<Sy
 template <class T>
 std::vector<T> readPatchValues(const io::Dictionary& dict, const std::string& key, label n) {
     constexpr int nc = FieldTraits<T>::nComponents;
-    const io::TokenList& toks = dict.lookupStream(key);
+    const io::TokenList& all = dict.lookupStream(key);
+    // "constant <value>": a PatchFunction1's uniform ConstantField, as
+    // OpenFOAM writes it back (read like a plain value).
+    const bool constant = all.size() > 1 && all.front().isWord("constant");
+    const io::TokenList toks = constant ? io::TokenList(all.begin() + 1, all.end()) : all;
     std::vector<double> d;
     if (!toks.empty() && (toks.front().isNumber() || toks.front().isPunct('('))) {
         // Plain value without "uniform".
@@ -762,12 +767,26 @@ PrghPermeableAlphaTotalPressurePatchField::PrghPermeableAlphaTotalPressurePatchF
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, permeablePressureSpec(ctx, patchi, spec),
                               "prghPermeableAlphaTotalPressure") {
     const io::Dictionary& d = *spec.dict;
-    toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    // p is a PatchFunction1: a field (uniform/nonuniform, as written in
+    // the case), or a Function1 of time (v2412 writes the processor files'
+    // "uniform 0" as "constant 0").
+    const io::Entry* pe = d.findEntry("p");
+    const bool field = pe && pe->isStream() && !pe->stream().empty() &&
+                       (pe->stream().front().isWord("uniform") || pe->stream().front().isWord("nonuniform"));
+    if (field) {
+        toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    } else {
+        p0Fn_ = Function1<scalar>::New("p", d);
+        fillArray(p0_, size_, p0Fn_->value(ctx.registry().time()));
+    }
     phiName_ = word(d, "phi", "phi");
     rhoName_ = word(d, "rho", "rho");
     UName_ = word(d, "U", "U");
     alphaName_ = word(d, "alpha", "none");
     alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+    // (the file's mixed coefficients, which decomposePar writes, are not read)
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "source"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
 }
 
 void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
@@ -776,6 +795,7 @@ void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
     if (!r.hasGravity())
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": " + type() +
                                  " needs a solver with gravity (p_rgh)");
+    if (p0Fn_) fillArray(p0_, size_, p0Fn_->value(r.time()));
     const PatchUpdateArgs none{};
     prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p0_.data(), patchValues(rhoName_),
                             patchFlux(none, phiName_), patchVectorValues(UName_), r.gravity(),
@@ -809,6 +829,9 @@ PermeableAlphaPressureInletOutletVelocityPatchField::PermeableAlphaPressureInlet
     rhoName_ = word(d, "rho", "rho");
     alphaName_ = word(d, "alpha", "none");
     alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+    // (the file's mixed coefficients, which decomposePar writes, are not read)
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "source"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
 }
 
 void PermeableAlphaPressureInletOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
@@ -1235,22 +1258,59 @@ void LumpedMassWallTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& ar
 // ---------------------------------------- externalWallHeatFluxTemperature
 namespace {
 
+std::string coefficientText(const std::vector<scalar>& v);
+
+// qr = r*qr + (1 - r)*qrPrevious on each face (OpenFOAM v1912's form;
+// v2412's lerp(qrPrevious, qr, r) is the same sum), then qrPrevious = qr.
+void qrRelaxKernel(label n, label bstart, const scalar* qrB, scalar r, scalar* qrPrev) {
+    parallel_for(n, VELA_LAMBDA(label i) { qrPrev[i] = r * qrB[bstart + i] + (1 - r) * qrPrev[i]; });
+}
+
 // Each face's mixed coefficients (fv::externalWallFace: v1912 or v2412
 // form), from the current wall temperatures Tb.
 void externalWallKernel(const FvMeshView m, label n, label start, label bstart, bool esi2412, int mode,
                         const scalar* kappaEff, const scalar* Tb, scalar Qflux, const scalar* q, const scalar* h,
-                        scalar Ta, scalar solidRes, scalar emissivity, scalar sigma, scalar relaxation, scalar hSmall,
-                        scalar* refValue, scalar* refGrad, scalar* vf) {
+                        scalar Ta, scalar solidRes, scalar emissivity, scalar sigma, const scalar* qr,
+                        scalar relaxation, scalar hSmall, scalar* refValue, scalar* refGrad, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar kap = kappaEff[bstart + i];
             const ExternalWallFace c =
                 externalWallFace(esi2412, mode, Tb[bstart + i], kap, kap * m.deltaCoeffs[start + i], Qflux,
-                                 q ? q[i] : scalar(0), h ? h[i] : scalar(0), Ta, solidRes, emissivity, sigma, scalar(0),
-                                 relaxation, refValue[i], vf[i], hSmall);
+                                 q ? q[i] : scalar(0), h ? h[i] : scalar(0), Ta, solidRes, emissivity, sigma,
+                                 qr ? qr[i] : scalar(0), relaxation, refValue[i], vf[i], hSmall);
             refValue[i] = c.refValue;
             refGrad[i] = c.refGrad;
             vf[i] = c.valueFraction;
+        });
+}
+
+// OpenFOAM 13/14 externalTemperature (no emissivity, relaxation or qr
+// outside multi-region cases): sumq = Q/area + q, hEff = h in series with
+// the layers; valueFraction = hEff/(kd + hEff), refValue = Ta + sumq/(kd +
+// hEff), refGradient = sumq*deltaCoeff/(kd + hEff) (kd = kappa*deltaCoeff;
+// without h: valueFraction 0 and kd alone).
+void foundationExternalWallKernel(const FvMeshView m, label n, label start, label bstart, const scalar* kappaEff,
+                                  const scalar* Tc, bool hasQ, scalar Qflux, const scalar* q, const scalar* h,
+                                  scalar Ta, scalar layerRes, scalar* refValue, scalar* refGrad, scalar* vf) {
+    const scalar tiny = std::numeric_limits<scalar>::epsilon() > scalar(1e-10) ? scalar(1e-6) : scalar(1e-15);
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const scalar kd = kappaEff[bstart + i] * m.deltaCoeffs[f];
+            const scalar sumq = Qflux + (q ? q[i] : scalar(0));
+            scalar hEff = h ? h[i] : scalar(0);
+            if (h && layerRes > 0) hEff = 1 / (1 / hEff + layerRes);
+            const scalar kps = h ? kd + hEff : kd;
+            scalar rv = 0;
+            if (h) {
+                const scalar a = hEff * Ta, c = Tc ? tiny * kd * Tc[m.owner[f]] : scalar(0), dd = tiny * kd;
+                rv = (a > c ? a : c) / (hEff > dd ? hEff : dd);
+            }
+            if (hasQ) rv += sumq / kps;
+            refValue[i] = rv;
+            refGrad[i] = hasQ ? sumq * m.deltaCoeffs[f] / kps : scalar(0);
+            vf[i] = h ? hEff / kps : scalar(0);
         });
 }
 
@@ -1265,8 +1325,17 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     const std::string km = d.getOrDefault<std::string>("kappaMethod", "fluidThermo");
     if (km != "fluidThermo")
         io::refuse(t, where + "kappaMethod " + km + " outside multi-region cases (fluidThermo is supported)");
-    const std::string qr = d.getOrDefault<std::string>("qr", d.getOrDefault<std::string>("Qr", "none"));
-    if (qr != "none") io::refuse(t, where + "qr " + qr + " outside multi-region cases (none is supported)");
+    qrName_ = d.getOrDefault<std::string>("qr", d.getOrDefault<std::string>("Qr", "none"));
+    if (qrName_ != "none" && io::foundationLibraries())
+        io::refuse(t, where + "qr " + qrName_ + " of OpenFOAM 13/14's externalTemperature outside multi-region cases");
+    if (qrName_ != "none") {
+        // The radiation model's field is looked up at the first update.
+        qrRelaxation_ = static_cast<scalar>(d.getOrDefault<double>("qrRelaxation", 1));
+        if (d.found("qrPrevious"))
+            toDevice(qrPrevious_, readPatchValues<scalar>(d, "qrPrevious", size_), size_);
+        else
+            toDevice(qrPrevious_, std::vector<scalar>(static_cast<std::size_t>(size_), scalar(0)), size_);
+    }
     emissivity_ = static_cast<scalar>(d.getOrDefault<double>("emissivity", 0));
     relaxation_ = static_cast<scalar>(d.getOrDefault<double>("relaxation", 1));
     if (io::foundationLibraries() && (emissivity_ > 0 || relaxation_ != 1))
@@ -1285,9 +1354,12 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     };
     // OpenFOAM 13/14 (externalTemperature) have no mode: the entries
     // present select it.
+    // Any of Q, q and h may be given together: OpenFOAM 13/14 add Q/area
+    // and q to the heat flux and h to the transfer coefficient.
     std::string mode;
-    if (io::foundationLibraries() && !d.found("mode"))
-        mode = d.found("Q") ? "power" : d.found("q") ? "flux" : "coefficient";
+    foundation_ = io::foundationLibraries() && !d.found("mode");
+    if (foundation_)
+        mode = d.found("h") ? "coefficient" : d.found("Q") ? "power" : d.found("q") ? "flux" : "coefficient";
     else
         mode = d.get<std::string>("mode");
     if (mode == "power") {
@@ -1300,7 +1372,18 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         area_ = parallel::sum(area);
     } else if (mode == "flux") {
         mode_ = 1;
-        toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
+        // v2412 writes the PatchFunction1s q and h as "constant 10".
+        if (io::v2412Dialect()) {
+            const std::vector<double> q = io::readPatchFunction1Constant(d, "q", 1, static_cast<std::size_t>(size_));
+            toDevice(q_, std::vector<scalar>(q.begin(), q.end()), size_);
+        } else if (foundation_) {
+            // OpenFOAM 13/14: q is a Function1 of time (written as a
+            // dictionary {type uniform; value ...;}).
+            qF1_ = Function1<scalar>::New("q", d);
+            q_ = Array<scalar>(size_);
+        } else {
+            toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
+        }
     } else if (mode == "coefficient") {
         mode_ = 2;
         if (!io::foundationDialect() && isCodedFunction1Entry(d, "h")) {
@@ -1334,6 +1417,13 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
             } else {
                 io::refuse(t, where + "h of type " + ht);
             }
+        } else if (io::v2412Dialect()) {
+            const std::vector<double> h = io::readPatchFunction1Constant(d, "h", 1, static_cast<std::size_t>(size_));
+            toDevice(h_, std::vector<scalar>(h.begin(), h.end()), size_);
+        } else if (foundation_ && !io::foundation14Case()) {
+            // OpenFOAM 13: h is a Function1 of time too.
+            hF1_ = Function1<scalar>::New("h", d);
+            h_ = Array<scalar>(size_);
         } else {
             toDevice(h_, readPatchValues<scalar>(d, "h", size_), size_);
         }
@@ -1343,8 +1433,43 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     } else {
         throw std::runtime_error(where + t + " mode " + mode + " (power, flux or coefficient expected)");
     }
+    if (foundation_) {
+        // The fluxes the selected mode does not read itself.
+        if (mode_ != 0 && d.found("Q")) {
+            Q_ = Function1<scalar>::New("Q", d);
+            const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
+            const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+            scalar area = 0;
+            for (label k = 0; k < p.size; ++k) area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
+            area_ = parallel::sum(area);
+        }
+        if (mode_ != 1 && d.found("q")) {
+            qF1_ = Function1<scalar>::New("q", d);
+            q_ = Array<scalar>(size_);
+        }
+    }
     for (const char* k : {"kappa", "qrRelaxation", "qrPrevious", "thermalInertia", "emissivity", "relaxation"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+    // A restart: the face values start as written (OpenFOAM's mixed
+    // condition reads `value` and evaluates only when the field is next
+    // corrected; a case that never solves its energy keeps them), and the
+    // written coefficients take over at the first update.
+    if (d.found("refValue") && !spec.value.empty() && size_ > 0) {
+        const auto n = static_cast<std::size_t>(size_);
+        pendRefValue_.resize(n);
+        pendRefGrad_.resize(n);
+        pendValueFraction_.resize(n);
+        mem::copyBackendToHost(pendRefValue_.data(), refValue().data(), sizeof(scalar) * n);
+        mem::copyBackendToHost(pendRefGrad_.data(), refGrad().data(), sizeof(scalar) * n);
+        mem::copyBackendToHost(pendValueFraction_.data(), valueFraction().data(), sizeof(scalar) * n);
+        std::vector<scalar> v(n, spec.value[0]);
+        if (spec.value.size() == n) v.assign(spec.value.begin(), spec.value.end());
+        mem::copyHostToBackend(refValue().data(), v.data(), sizeof(scalar) * n);
+        std::vector<scalar> z(n, scalar(0)), one(n, scalar(1));
+        mem::copyHostToBackend(refGrad().data(), z.data(), sizeof(scalar) * n);
+        mem::copyHostToBackend(valueFraction().data(), one.data(), sizeof(scalar) * n);
+        pendingCoeffs_ = true;
+    }
 }
 
 void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& args) {
@@ -1366,6 +1491,13 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
                                  ": externalWallHeatFluxTemperature needs a compressible thermophysical model");
     if (size_ == 0) return;
+    if (pendingCoeffs_) {
+        const std::size_t n = pendRefValue_.size();
+        mem::copyHostToBackend(refValue().data(), pendRefValue_.data(), sizeof(scalar) * n);
+        mem::copyHostToBackend(refGrad().data(), pendRefGrad_.data(), sizeof(scalar) * n);
+        mem::copyHostToBackend(valueFraction().data(), pendValueFraction_.data(), sizeof(scalar) * n);
+        pendingCoeffs_ = false;
+    }
     const Array<scalar> ke = fn();
     const scalar time = static_cast<scalar>(reg.time());
     const bool esi2412 = io::v2412Dialect();
@@ -1377,11 +1509,39 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
     const scalar hSmall = esi2412 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
     if (!args.boundary)
         throw std::logic_error("externalWallHeatFluxTemperature: updateCoeffs without the field values");
+    const scalar* qr = nullptr;
+    if (qrName_ != "none") {
+        const VolField<scalar>* qrField = reg.scalarField(qrName_);
+        if (!qrField)
+            io::refuse("externalWallHeatFluxTemperature", "patch " + patchName(ctx_, patchi_) + ": qr " + qrName_ +
+                                                              " (no such field; a radiation model provides qr)");
+        qrRelaxKernel(size_, bstart_, qrField->boundary().data(), qrRelaxation_, qrPrevious_.data());
+        qr = qrPrevious_.data();
+    }
+    if (qF1_ || hF1_) {
+        // OpenFOAM 13/14 Function1s of time: one value on every face.
+        if (qF1_) fillArray(q_, size_, qF1_->value(time));
+        if (hF1_) fillArray(h_, size_, hF1_->value(time));
+    }
+    if (foundation_ && qr == nullptr && emissivity_ == 0 && relaxation_ == 1) {
+        const bool hasQ = Q_ || !q_.empty();
+        foundationExternalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, ke.data(),
+                                     static_cast<const scalar*>(args.internal), hasQ,
+                                     Q_ ? Q_->value(time) / area_ : scalar(0), q_.empty() ? nullptr : q_.data(),
+                                     mode_ == 2 ? h_.data() : nullptr, mode_ == 2 ? Ta_->value(time) : scalar(0),
+                                     solidRes_, refValue().data(), refGrad().data(), valueFraction().data());
+        return;
+    }
     externalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, esi2412, mode_, ke.data(),
                        static_cast<const scalar*>(args.boundary), mode_ == 0 ? Q_->value(time) / area_ : scalar(0),
                        mode_ == 1 ? q_.data() : nullptr, mode_ == 2 ? h_.data() : nullptr,
-                       mode_ == 2 ? Ta_->value(time) : scalar(0), solidRes_, emissivity_, sigma, relaxation_, hSmall,
-                       refValue().data(), refGrad().data(), valueFraction().data());
+                       mode_ == 2 ? Ta_->value(time) : scalar(0), solidRes_, emissivity_, sigma, qr, relaxation_,
+                       hSmall, refValue().data(), refGrad().data(), valueFraction().data());
+}
+
+std::vector<std::pair<std::string, std::string>> ExternalWallHeatFluxTemperaturePatchField::stateEntries() const {
+    if (qrName_ == "none") return {};
+    return {{"qrPrevious", coefficientText(qrPrevious_.toHost())}};
 }
 
 // ---------------------------------------------- constantAlphaContactAngle
@@ -1486,8 +1646,13 @@ void AlphaContactAnglePatchField::evaluate(const scalar* internal, scalar* bound
                                 limit_ == Limit::zeroGradient);
     }
     MixedPatchField<scalar>::evaluate(internal, boundary);
+    // The alpha limit clips the face values after each evaluation, but not
+    // the constructed ones: OpenFOAM's dictionary constructor sets the
+    // fixed-gradient value of a stored gradient (or the cell value) without
+    // the clip, so a restart's first step sees them unclipped.
+    const bool constructed = !faceValueSet_;
     faceValueSet_ = true;
-    if (size_ > 0 && limit_ == Limit::alpha) clipKernel(size_, boundary + bstart_);
+    if (size_ > 0 && limit_ == Limit::alpha && !constructed) clipKernel(size_, boundary + bstart_);
 }
 
 // ------------------------------------------ pressureInletOutletVelocity
@@ -2452,7 +2617,6 @@ SemiPermeableBaffleMassFractionPatchField::SemiPermeableBaffleMassFractionPatchF
     // OpenFOAM looks the sample patch up only when c is not zero.
     if (c_ == scalar(0)) return;
     if (samplePatch_.empty()) throw std::runtime_error(where + " with c != 0 needs samplePatch");
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     buildSampling();
 }
 
@@ -2467,6 +2631,7 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": samplePatch " + samplePatch_ + " not found");
     const auto& Cf = ctx_.mesh().hostGeometry().faceCentres;
     const Patch& p = patches[patchi_];
+    bool remote = false;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
@@ -2478,7 +2643,19 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: the sampled face must be on this process. A
+        // coincident face here (the other side of the same baffle) is the
+        // nearest one anywhere, as OpenFOAM's global search would find.
+        if (parallel::active()) {
+            const scalar tol = scalar(1e-6) * mag(ctx_.mesh().hostGeometry().faceAreas[p.start + i]);
+            if (nbr[static_cast<std::size_t>(i)] < 0 || best > tol) remote = true;
+        }
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   "patch " + patchName(ctx_, patchi_) +
+                       ": semiPermeableBaffleMassFraction in a decomposed run with baffle sides on different "
+                       "processors (keep each baffle on one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
@@ -2679,11 +2856,14 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     c_ = static_cast<scalar>(d.getOrDefault<double>("c", 0.0));
     phiName_ = word(d, "phi", "phi");
     UName_ = word(d, "U", "U");
+    // OpenFOAM 14 tutorials keep a neighbourPatch entry here; OpenFOAM maps
+    // through the mapped patch of the mesh and does not read it.
+    if (io::foundationVersion() >= 14)
+        if (const io::Entry* e = d.findEntry("neighbourPatch")) e->markUsed();
     const std::string property = word(d, "property", "massFraction");
     if (property != "massFraction") io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
     phiYp_.resize(size_);
     if (c_ == scalar(0)) return;
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     const auto& patches = ctx.patches();
     const Patch& p = patches[patchi];
     if (p.type != "mappedWall" && p.type != "mappedPatch") throw std::runtime_error(where + " needs a mapped patch");
@@ -2697,6 +2877,7 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     // The patches of createBaffles coincide: the nearest neighbour face.
     const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
+    bool remote = false;
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
         scalar best = std::numeric_limits<scalar>::max();
@@ -2707,7 +2888,17 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: only a coincident face on this process (the
+        // other side of the same baffle), which a global search would find.
+        if (parallel::active() && (nbr[static_cast<std::size_t>(i)] < 0 ||
+                                   best > scalar(1e-6) * mag(ctx.mesh().hostGeometry().faceAreas[p.start + i])))
+            remote = true;
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   where +
+                       " in a decomposed run with baffle sides on different processors (keep each baffle on "
+                       "one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
@@ -3631,6 +3822,86 @@ void UniformFixedValuePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     if (uniformValue_->isConstant() && set_) return;
     fillArray(this->refValue(), this->size_, uniformValue_->value(this->ctx_.registry().time()));
     set_ = true;
+}
+
+// -------------------------------------------------- timeVaryingMassSorption
+namespace {
+VELA_HD inline scalar pos0Part(scalar x) { return x > 0 ? x : scalar(0); }
+}  // namespace
+
+TimeVaryingMassSorptionPatchField::TimeVaryingMassSorptionPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, MixedPatchField<scalar>::Kind::fixedValue, spec, "timeVaryingMassSorption") {
+    const std::string t = "timeVaryingMassSorption";
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, t);
+    kabs_ = d.get<scalar>("kabs");
+    max_ = d.get<scalar>("max");
+    kdes_ = d.getOrDefault<scalar>("kdes", scalar(0));
+    if (kabs_ < 0 || max_ < 0 || kdes_ < 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " kabs, max and kdes must be >= 0");
+    if (spec.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs a value");
+    value0_ = Array<scalar>(this->size_);
+    if (const auto* sch = ctx.registry().schemes(); sch && !spec.fieldName.empty()) {
+        const DdtScheme::Kind k = sch->ddt(spec.fieldName).kind;
+        if (k != DdtScheme::Kind::Euler && k != DdtScheme::Kind::CrankNicolson)
+            io::refuse("boundaryConditions", "patch " + patchName(ctx, patchi) + ": " + t +
+                                                 " with a ddt scheme other than Euler or CrankNicolson");
+    }
+}
+
+void TimeVaryingMassSorptionPatchField::source(const scalar* internal, scalar* out) const {
+    const label n = this->size_;
+    if (n == 0) return;
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    const scalar* cp = this->refValue().data();
+    const scalar kabs = kabs_, mx = max_, kdes = kdes_;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar ci = internal[m.owner[start + i]];
+            const scalar w = pos0Part(1 - cp[i] / mx);
+            out[i] = -kabs * w * pos0Part(ci - cp[i]) + kdes * pos0Part(cp[i] - ci);
+        });
+}
+
+void TimeVaryingMassSorptionPatchField::beginSubStep(scalar dt) {
+    const label n = this->size_;
+    scalar* v0 = value0_.data();
+    const scalar* cp = this->refValue().data();
+    if (n > 0) parallel_for(n, VELA_LAMBDA(label i) { v0[i] = cp[i]; });
+    timeIndex_ = this->ctx_.registry().timeIndex();
+    subDt_ = dt;
+}
+
+void TimeVaryingMassSorptionPatchField::endSubCycle() {
+    subDt_ = -1;
+    timeIndex_ = -1;
+}
+
+void TimeVaryingMassSorptionPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const label n = this->size_;
+    if (!args.internal || n == 0) return;
+    scalar* cp = this->refValue().data();
+    // The old-time value: the value at the end of the last time step.
+    const long long ti = this->ctx_.registry().timeIndex();
+    scalar* v0 = value0_.data();
+    if (ti != timeIndex_ && subDt_ < 0) {
+        parallel_for(n, VELA_LAMBDA(label i) { v0[i] = cp[i]; });
+        timeIndex_ = ti;
+    }
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    const scalar* internal = static_cast<const scalar*>(args.internal);
+    const scalar dt = subDt_ > 0 ? subDt_ : static_cast<scalar>(this->ctx_.registry().deltaT());
+    const scalar kabs = kabs_, mx = max_, kdes = kdes_;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar ci = internal[m.owner[start + i]];
+            const scalar w = pos0Part(1 - cp[i] / mx);
+            scalar d = kabs * w * pos0Part(ci - cp[i]) * dt;
+            d -= kdes * pos0Part(cp[i] - ci) * dt;
+            cp[i] = v0[i] + d;
+        });
 }
 
 // --------------------------------------------------------- scaledFixedValue
@@ -5285,7 +5556,9 @@ MaxwellSlipUPatchField::MaxwellSlipUPatchField(const FvContext& ctx, label patch
 }
 
 void MaxwellSlipUPatchField::updateCoeffs(const PatchUpdateArgs&) {
-    if (size_ == 0) return;
+    // (The gradient of T fills processor values: every processor takes it, also
+    // one without faces on this patch.)
+    if (size_ == 0 && !thermalCreep_) return;
     const FieldRegistry& reg = ctx_.registry();
     // Before the first time step (fields still being built) the file's
     // coefficients hold, as in OpenFOAM, which does not evaluate the patch.
@@ -5302,6 +5575,7 @@ void MaxwellSlipUPatchField::updateCoeffs(const PatchUpdateArgs&) {
         gradT = std::make_unique<VolField<Vec3>>(fvc::grad(*T, reg.schemes()->grad("grad(" + TName_ + ")")));
         Tb = T->boundary().data() + bstart_;
     }
+    if (size_ == 0) return;
     const Tensor* tau = nullptr;
     const scalar* tauMu = nullptr;
     if (curvature_) {

@@ -79,7 +79,7 @@ tolerances, though some take a different iteration path from OpenFOAM's.
 | `VELA_HOST_GEOMETRY` | switch (`0`) | Moving meshes: keep the mesh geometry on the host. |
 | `VELA_MALLOC_TUNE` | switch (`1`) | `0` keeps glibc's default heap settings. Setting `MALLOC_MMAP_THRESHOLD_` or `MALLOC_TRIM_THRESHOLD_` does the same. |
 | `VELA_OMP_WAIT` | `spin` (check on) | `spin` turns off the restart with brief OpenMP spinning when the cores are already busy ([parallel.md](parallel.md)). |
-| `VELA_OVERSET_BATCH` | `0`, `1`, `backend` (`0`) | Overset cellVolumeWeight: compute all overlaps in one pass, on host threads (`1`) or as backend kernels (`backend`). |
+| `VELA_OVERSET_BATCH` | `0`, `1`, `backend` (`1`) | Overset cellVolumeWeight: compute all overlaps in one pass, on host threads (`1`, the default) or as backend kernels (`backend`); `0` turns the batched pass off. |
 | `VELA_CHEM_HOST` | `0`, `1` (`1` on GPU) | GPU chemistry: also solve the costliest cells on the CPU cores. |
 | `VELA_CHEM_HOST_RATIO` | number (`300`) | How much more one CPU core's cell may cost than the GPU kernel's cells. |
 | `VELA_CHEM_HOST_THREADS` | number (`4`) | CPU threads assumed for that split. |

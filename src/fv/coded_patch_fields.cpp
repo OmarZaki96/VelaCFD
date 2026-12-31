@@ -130,6 +130,21 @@ CodedPatchField<T>::CodedPatchField(const FvContext& ctx, label patchi, const Pa
 
 template <class T>
 void CodedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!redirectUpdated_) {
+        runCode(args);
+        redirectUpdated_ = true;
+    }
+    uploadCoded();
+}
+
+template <class T>
+void CodedPatchField<T>::initEvaluate(const PatchUpdateArgs& args) {
+    if (!redirectUpdated_) runCode(args);
+    redirectUpdated_ = false;
+}
+
+template <class T>
+void CodedPatchField<T>::runCode(const PatchUpdateArgs& args) {
     constexpr int nc = FieldTraits<T>::nComponents;
     const label n = this->size_;
     // Current values, parameters and adjacent cell values to the host.
@@ -181,8 +196,11 @@ void CodedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     coded::run(reinterpret_cast<coded::EntryFunction>(entry_), c,
                fieldName_ + ", patch " + patch + ": " + (mixed_ ? "codedMixed " : "codedFixedValue ") + name_,
                reg.time(), reg.deltaT(), reg.deltaT0(), reg.timeIndex(), reg.timeName());
+}
 
-    if (n == 0) return;
+template <class T>
+void CodedPatchField<T>::uploadCoded() {
+    if (this->size_ == 0) return;
     if (mixed_) {
         upload(this->refValue(), fromDoubles<T>(refValue_));
         upload(this->refGrad(), fromDoubles<T>(refGrad_));

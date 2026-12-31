@@ -49,6 +49,7 @@ namespace vela::lagrangian {
 struct PatchRule {
     int kind = 3;
     scalar e = 1, mu = 0;
+    scalar urMax = 0;    // v2412 UrMax: a rebound slower than it, relative to a moving wall, removes the parcel
     int wall = 0;        // wallPolyPatch
     int constraint = 0;  // symmetry, wedge, cyclic
     int symmetry = 0;    // symmetry, symmetryPlane: particle::hitSymmetryPatch
@@ -448,6 +449,15 @@ public:
     // Shares this cloud's particle counter (origId source) with other, as
     // OpenFOAM's static particle::particleCount_ does for all clouds.
     void shareParticleCounter(const KinematicCloud& other) { origCounter_ = other.origCounter_; }
+    // As shareParticleCounter, keeping this cloud's count: OpenFOAM's one
+    // global particle counter restarts at each cloud's construction (0, or
+    // the stored particleCount), so after a second cloud is built the count
+    // is that cloud's (OpenFOAM 13/14 manualInjection numbers its positions
+    // at construction).
+    void adoptParticleCounter(const KinematicCloud& other) {
+        *other.origCounter_ = *origCounter_;
+        origCounter_ = other.origCounter_;
+    }
     // The carrier volume fraction the drag force reads (ErgunWenYuDrag
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
@@ -739,6 +749,9 @@ private:
         double escapedMass = 0;
         std::vector<label> escapeN, stickN;
         std::vector<double> escapeMass, stickMass;
+        // recycleInteraction, per recyclePatches entry.
+        std::vector<label> recycleRemovedN, recycleInjectedN;
+        std::vector<double> recycleRemovedMass, recycleInjectedMass;
     };
     mutable PendingFates pendingFates_;
     void reduceFates() const;
@@ -778,6 +791,7 @@ private:
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
         int sizeDist = 0;  // 4 general (generalXY, generalIntegral)
         std::vector<double> generalX, generalY, generalIntegral;
+        bool generalCumulative = false;  // v2412 general `cumulative`: the table is P(x)
         double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
         bool rrV2412 = false;  // RosinRammler: v2412's lambda form
         // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType
@@ -899,7 +913,7 @@ private:
     double sampleSize(const Injector& in);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
-    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false);
+    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false, double fraction01 = -1);
     void setPatchGeometry(Injector& in, const std::string& rel, const std::string& key, const std::string& patch);
     void steadyEvolve(double time);
     // KinematicCloud::storeState / restoreState of a steady evolve: the
@@ -918,6 +932,13 @@ private:
     };
     std::unique_ptr<SteadyState> steadyCopy_;
     std::vector<Injector> injectors_;
+    // A new parcel's typeId: the injector's injectorID, or, in OpenFOAM 13 and
+    // 14 (checkParcelProperties, typeId == -1), constantProperties/parcelTypeId.
+    // v1912 and v2412 leave it -1 whatever parcelTypeId says.
+    label newTypeId(const Injector& in) const {
+        if (in.injectorId >= 0) return in.injectorId;
+        return io::foundationDialect() ? parcelTypeId_ : label(-1);
+    }
     // Injection models of the restart's OutputProperties that are no longer
     // configured: OpenFOAM keeps the restored entries and writes them back.
     struct StaleInjector {
@@ -974,6 +995,7 @@ private:
     HostParcels recycled_;
     std::vector<int> recycledPair_;
     void recycleParcels();
+    void recycleParcelsDecomposed();
     // Patch interaction writeToFile: postProcessing/lagrangian/<cloud>/
     // patchInteractionModel/<start time>/<model>.dat, a line per info().
     std::string interactionFile_;
@@ -1147,6 +1169,10 @@ private:
         std::unordered_map<long long, std::size_t> index;
         std::vector<label> maxIDs;
         bool hasProps = false;
+        // What the last write stored as the cloud properties (data, maxIDs):
+        // decomposed, the master's combined list (others: empty lists).
+        std::vector<Rec> propData;
+        std::vector<label> propMaxIDs;
     };
     std::vector<ParticleZoneInfoFn> zoneFns_;
     Array<unsigned> zoneMask_;  // per cell: bit k for zoneFns_[k]'s zone
@@ -1216,6 +1242,13 @@ private:
     mutable label filmTransferred_ = 0, filmSplashed_ = 0, filmInjected_ = 0;
     mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
     mutable double filmMassTransferred_ = 0, filmMassTransferred0_ = 0;
+    // SurfaceFilmModel::info: the totals (restart value plus every
+    // processor's count since the last write). Collective.
+    struct FilmCounts {
+        label transferred = 0, injected = 0, splashed = 0;
+        double mass = 0;
+    };
+    FilmCounts filmCountsTotal() const;
     static constexpr int kMaxSplash = 8;
 };
 

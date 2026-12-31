@@ -4,10 +4,12 @@
 #include "vela/linalg/solver.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "detail.hpp"
 #include "vela/core/distributed.hpp"
@@ -22,6 +24,17 @@
 namespace vela::linalg {
 
 std::string SolverPerformance::str(int precision) const {
+    // A residual that is not a number: the solution has diverged. OpenFOAM
+    // stops at the first such operation (floating point exception); going on
+    // would write NaN fields.
+    // FOAM_SIGFPE=false turns OpenFOAM's trap off, and this stop with it.
+    if (trapsFloatingPoint() &&
+        (!std::isfinite(static_cast<double>(initialResidual)) || !std::isfinite(static_cast<double>(finalResidual))))
+        throw std::runtime_error("solution diverged: the " + solverName + " solve of " +
+                                 (fieldName.empty() ? std::string("x") : fieldName) +
+                                 " has a residual that is not a finite number. OpenFOAM stops here with a "
+                                 "floating point exception. Check the set-up (initial and boundary values, "
+                                 "the thermophysical pressure level) or reduce the time step.");
     char buf[320];
     std::snprintf(buf, sizeof(buf),
                   "%s:  Solving for %s, Initial residual = %.*g, Final residual = %.*g, "
@@ -30,6 +43,24 @@ std::string SolverPerformance::str(int precision) const {
                   static_cast<double>(initialResidual), precision, static_cast<double>(finalResidual),
                   static_cast<int>(nIterations));
     return buf;
+}
+
+bool trapsFloatingPoint() {
+    static const bool trap = [] {
+        const char* e = std::getenv("FOAM_SIGFPE");
+        const std::string v = e ? e : "";
+        return !(v == "false" || v == "off" || v == "no" || v == "0" || v == "n" || v == "f");
+    }();
+    return trap;
+}
+
+void SolverPerformance::requireFinite() const {
+    const auto finite = [](scalar v) { return v - v == 0; };
+    if (finite(initialResidual) && finite(finalResidual)) return;
+    if (!trapsFloatingPoint()) return;
+    throw std::runtime_error("floating point exception: the solution of " + (fieldName.empty() ? "x" : fieldName) +
+                             " is not finite (NaN or infinity; " + str() +
+                             "): the run has diverged. FOAM_SIGFPE=false goes on regardless, as in OpenFOAM");
 }
 
 scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
@@ -135,7 +166,11 @@ std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, cons
         return std::make_unique<SequentialDILUPreconditioner>(p == "sequentialDIC");
     if (p == "GAMG") return std::make_unique<GAMGPreconditioner>(c);
     (void)A;
-    throw std::invalid_argument("Unknown preconditioner: " + p);
+    const std::string near = io::closestNames(p, {"none", "diagonal", "DIC", "DILU", "FDIC", "GAMG"});
+    throw std::invalid_argument((c.noticeFile.empty() ? std::string() : c.noticeFile + ": " + c.noticeKey + ": ") +
+                                "unknown preconditioner '" + p + "'" +
+                                (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                                "; the preconditioners are none, diagonal, DIC, DILU, FDIC and GAMG");
 }
 
 namespace {
@@ -150,7 +185,11 @@ std::unique_ptr<LinearSolver> makeOneSolver(const SolverControls& c) {
         if (c.krylovAcceleration) return std::make_unique<GAMGKrylovSolver>(c);
         return std::make_unique<GAMGSolver>(c);
     }
-    throw std::invalid_argument("Unknown linear solver: " + s);
+    const std::string near = io::closestNames(s, {"PCG", "PBiCGStab", "PBiCG", "smoothSolver", "GAMG", "PPCG", "PPCR"});
+    throw std::invalid_argument((c.noticeFile.empty() ? std::string() : c.noticeFile + ": " + c.noticeKey + ": ") +
+                                "unknown linear solver '" + s + "'" +
+                                (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                                "; the solvers are PCG, PBiCGStab, PBiCG, smoothSolver and GAMG");
 }
 }  // namespace
 
@@ -269,14 +308,29 @@ private:
         return guesses_[d];
     }
     bool stalled(const SolverPerformance& p) const {
-        return !p.converged && !p.singular && controls_.maxIter > 0 && p.nIterations >= controls_.maxIter;
+        const bool atMax = !p.converged && !p.singular && controls_.maxIter > 0 && p.nIterations >= controls_.maxIter;
+        // GAMG only when the cycle diverged: a fixed cycle count (tolerance 0,
+        // maxIter n) is a deliberate setting and stays GAMG.
+        if (controls_.solver == "GAMG") return atMax && !(p.finalResidual <= p.initialResidual);
+        return atMax;
     }
     SolverPerformance retry(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, const SolverPerformance& first) {
-        const std::string pre = factorisationPreconditioner(controls_.preconditioner)
+        // GAMG: VelaCFD smooths with multicolour Gauss-Seidel where OpenFOAM
+        // runs a DILU/DIC smoother, and on strongly asymmetric matrices
+        // (transonic p of OpenFOAM 14 squareBend) the cycle can diverge
+        // where OpenFOAM's converges: a solve that ends at maxIter with a
+        // residual above its initial one is repeated by the Krylov solver
+        // OpenFOAM pairs with the matrix, with the sequential factorisation.
+        const bool gamg = controls_.solver == "GAMG";
+        const std::string pre = gamg ? (A.asymmetric() ? "DILU" : "DIC")
+                                : factorisationPreconditioner(controls_.preconditioner)
                                     ? controls_.preconditioner
                                     : controls_.smallMeshPreconditioner;
+        if (gamg && sequential_ && sequentialAsym_ != A.asymmetric()) sequential_.reset();
         if (!sequential_) {
             SolverControls g = controls_;
+            if (gamg) g.solver = A.asymmetric() ? "PBiCGStab" : "PCG";
+            sequentialAsym_ = A.asymmetric();
             g.preconditioner = pre == "DILU" ? "sequentialDILU" : "sequentialDIC";
             g.smallMeshPreconditioner.clear();
             g.gamgMinCells = 0;
@@ -287,14 +341,23 @@ private:
         SolverPerformance out = sequential_->solve(A, x, b);
         io::notices().approximated(
             controls_.noticeFile, controls_.noticeKey.empty() ? "solver" : controls_.noticeKey + "/solver",
-            first.solverName + " stopped at maxIter " + std::to_string(static_cast<long long>(controls_.maxIter)) +
-                " without converging (VelaCFD's " + pre +
-                " is multicolour, weaker than OpenFOAM's): such solves are repeated with OpenFOAM's sequential " + pre +
-                " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
+            gamg
+                ? first.solverName + " diverged in " + std::to_string(static_cast<long long>(controls_.maxIter)) +
+                      " cycles (VelaCFD's GAMG smooths with multicolour Gauss-Seidel, weaker than "
+                      "OpenFOAM's " +
+                      controls_.smoother + " smoother): such solves are repeated with " +
+                      (A.asymmetric() ? "PBiCGStab" : "PCG") + " and OpenFOAM's sequential " + pre +
+                      " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)"
+                : first.solverName + " stopped at maxIter " +
+                      std::to_string(static_cast<long long>(controls_.maxIter)) + " without converging (VelaCFD's " +
+                      pre +
+                      " is multicolour, weaker than OpenFOAM's): such solves are repeated with OpenFOAM's sequential " +
+                      pre + " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
         out.solverName = first.solverName;
         return out;
     }
     std::unique_ptr<LinearSolver> primary_, sequential_;
+    bool sequentialAsym_ = false;
     std::vector<Array<scalar>> guesses_;
 };
 
@@ -308,6 +371,9 @@ bool wantsSequentialFallback(const SolverControls& c) {
 #endif
     const bool krylov =
         c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR" || c.solver == "PBiCGStab" || c.solver == "PBiCG";
+    if (c.solver == "GAMG")
+        return c.smoother == "DILU" || c.smoother == "DIC" || c.smoother == "DICGaussSeidel" ||
+               c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel";
     return krylov &&
            (factorisationPreconditioner(c.preconditioner) || factorisationPreconditioner(c.smallMeshPreconditioner));
 }
@@ -322,6 +388,49 @@ std::unique_ptr<LinearSolver> makeUnwrappedSolver(const SolverControls& c) {
 }
 
 }  // namespace
+
+void checkMatrixKind(const SolverControls& c, bool asymmetric, const std::string& field) {
+    const char* kind = asymmetric ? "asymmetric" : "symmetric";
+    auto fail = [&](const std::string& what, const std::string& name, const std::vector<std::string>& valid) {
+        std::string list;
+        for (const auto& v : valid) list += (list.empty() ? "" : " ") + v;
+        throw std::runtime_error("system/fvSolution: solvers/" + field + ": Unknown " + kind + " matrix " + what +
+                                 " type " + name + " (the " + field + " equation's matrix is " + kind +
+                                 "; OpenFOAM stops here). Valid " + kind + " matrix " + what + " types: " + list);
+    };
+    const std::vector<std::string> symSolvers = {"GAMG", "PBiCGStab", "PCG", "smoothSolver"};
+    const std::vector<std::string> asymSolvers = {"GAMG", "PBiCG", "PBiCGStab", "smoothSolver"};
+    const std::vector<std::string> symPrec = {"DIC", "FDIC", "GAMG", "diagonal", "none"};
+    const std::vector<std::string> asymPrec = {"DILU", "GAMG", "diagonal", "none"};
+    const std::vector<std::string> symSmooth = {"DIC", "DICGaussSeidel", "FDIC", "GaussSeidel", "nonBlockingGaussSeidel",
+                                                "symGaussSeidel"};
+    const std::vector<std::string> asymSmooth = {"DILU", "DILUGaussSeidel", "GaussSeidel", "nonBlockingGaussSeidel",
+                                                 "symGaussSeidel"};
+    auto in = [](const std::string& x, const std::vector<std::string>& v) {
+        return std::find(v.begin(), v.end(), x) != v.end();
+    };
+    // Only the names OpenFOAM registers for one kind and not the other.
+    auto wrongKind = [&](const std::string& x, const std::vector<std::string>& ok, const std::vector<std::string>& other) {
+        return !in(x, ok) && in(x, other);
+    };
+    const std::string& sol = c.dictSolver.empty() ? c.solver : c.dictSolver;
+    const auto& okS = asymmetric ? asymSolvers : symSolvers;
+    const auto& otherS = asymmetric ? symSolvers : asymSolvers;
+    if (wrongKind(sol, okS, otherS)) fail("solver", sol, okS);
+    const std::string& prec = c.dictPreconditioner.empty() ? c.preconditioner : c.dictPreconditioner;
+    const std::string& smoo = c.dictSmoother.empty() ? c.smoother : c.dictSmoother;
+    const auto& okSm = asymmetric ? asymSmooth : symSmooth;
+    const auto& otherSm = asymmetric ? symSmooth : asymSmooth;
+    const bool krylov = sol == "PCG" || sol == "PBiCG" || sol == "PBiCGStab";
+    if (krylov) {
+        const auto& okP = asymmetric ? asymPrec : symPrec;
+        const auto& otherP = asymmetric ? symPrec : asymPrec;
+        if (wrongKind(prec, okP, otherP)) fail("preconditioner", prec, okP);
+        if (prec == "GAMG" && wrongKind(smoo, okSm, otherSm)) fail("smoother", smoo, okSm);
+    } else if (sol == "GAMG" || sol == "smoothSolver") {
+        if (wrongKind(smoo, okSm, otherSm)) fail("smoother", smoo, okSm);
+    }
+}
 
 std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
     if (wantsSequentialFallback(c)) return std::make_unique<SequentialFallbackSolver>(c, makeUnwrappedSolver(c));

@@ -181,10 +181,15 @@ void writePointBoundary(const PolyMesh& out, const io::MeshExtras& extras, const
     io::writeFileContents((meshDir / "pointMesh" / "boundary").string(), text, wo.compress);
 }
 
+std::vector<label> gLastCellMap;
+
 }  // namespace
 
+const std::vector<label>& subsetMeshLastCellMap() { return gLastCellMap; }
+
 int runSubsetMesh(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", setName, exposedPatch, resultTime;
+    gLastCellMap.clear();
+    std::string caseDir = ".", setName, exposedPatch, resultTime, region;
     bool overwrite = false;
     // OpenFOAM 13: no positional cellSet; -cellSet/-cellZone or
     // system/subsetMeshDict (a zone generator), overwrite by default.
@@ -206,6 +211,8 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
                 dictArg = argv[++i];
             } else if (of13 && s == "-cellZone" && i + 1 < argv.size()) {
                 zoneArg = argv[++i];
+            } else if (of13 && s == "-region" && i + 1 < argv.size()) {
+                region = argv[++i];
             } else if (of13 && s == "-cellSet" && i + 1 < argv.size()) {
                 setName = argv[++i];
             } else if (of13 && !s.empty() && s[0] != '-') {
@@ -249,12 +256,13 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             printTimeDefaults(caseDir);
         else
             printOptimisationSwitches(control, "subsetMesh");
-        std::cout << "Create mesh for time = " << start.name << "\n\n";
+        std::cout << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << start.name
+                  << "\n\n";
         if (deprecatedOverwrite)
             std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
 
-        const std::string pmDir = io::polyMeshDir(caseDir);
-        if (io::meshInstanceDir(caseDir, "", start.name) != pmDir)
+        const std::string pmDir = io::polyMeshDir(caseDir, region);
+        if (io::meshInstanceDir(caseDir, region, start.name) != pmDir)
             io::refuse("subsetMesh", "a mesh stored in a time directory");
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
@@ -306,7 +314,8 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             // systemDict("subsetMeshDict"): -dict names a file in system/
             // when it is a plain name, else a path from the case.
             std::string shown = "subsetMeshDict";
-            fs::path dictPath = root / "system" / "subsetMeshDict";
+            // (With -region: system/<region>/subsetMeshDict.)
+            fs::path dictPath = root / "system" / region / "subsetMeshDict";
             if (!dictArg.empty()) {
                 const fs::path given(dictArg);
                 const fs::path probe = given.is_absolute() ? given : root / given;
@@ -446,11 +455,11 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
         if (overwrite) {
             outTime = start.name;
             outMeshDir = pmDir;
-            location = "constant/polyMesh";
+            location = region.empty() ? "constant/polyMesh" : "constant/" + region + "/polyMesh";
         } else {
             outTime = resultTime.empty() ? io::timeName(start.value + control.deltaT, control) : resultTime;
-            outMeshDir = root / outTime / "polyMesh";
-            location = outTime + "/polyMesh";
+            outMeshDir = root / outTime / region / "polyMesh";
+            location = outTime + (region.empty() ? std::string() : "/" + region) + "/polyMesh";
         }
 
         if (of13) {
@@ -460,6 +469,7 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             std::cout << "Writing mesh to \"" << location << "\"\n";
             io::writePolyMesh(out, outMeshDir.string(), wo, &ox, location);
             std::cout << "End\n\n";
+            gLastCellMap.assign(sub.cellMap.begin(), sub.cellMap.end());
             return 0;
         }
         // Fields of the start time.

@@ -1,0 +1,6 @@
+FoamFile { format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name rotor; type cellSet; action new; source cylinderToCell; point1 (0.6 0.3 -1); point2 (0.6 0.3 1); radius 5; }
+    { name rotor; type cellZoneSet; action new; source setToCellZone; set rotor; }
+);

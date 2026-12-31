@@ -418,10 +418,11 @@ private:
     static std::uint64_t pairKey(label s, label t) {
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(s)) << 32) | static_cast<std::uint32_t>(t);
     }
-    // The batched alternative (VELA_OVERSET_BATCH=1): the overlaps of every
-    // src/tgt pair whose cell boxes touch, computed in one parallel pass
-    // before the walk. A pair whose boxes miss has no overlap (the culls
-    // skip every tet), so the walk reads the same numbers either way.
+    // The batched pass (the default; VELA_OVERSET_BATCH=0 turns it off): the
+    // overlaps of every src/tgt pair whose cell boxes touch, computed in one
+    // parallel pass before the walk. A pair whose boxes miss has no overlap
+    // (the culls skip every tet), so the walk reads the same numbers either
+    // way.
     struct PairTable {
         bool built = false;
         std::vector<label> offsets;  // per src cell, into tgt
@@ -430,7 +431,7 @@ private:
     } table_;
     static bool batchOverlaps() {
         static const bool on = [] {
-            return env::choice("VELA_OVERSET_BATCH", {"0", "1", "backend"}, "0") != "0";
+            return env::choice("VELA_OVERSET_BATCH", {"0", "1", "backend"}, "1") != "0";
         }();
         return on;
     }

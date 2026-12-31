@@ -369,8 +369,11 @@ namespace {
 // -opt-switch name=value for the switches that only change how the
 // collated writer buffers its output (threaded writing), not what it writes.
 bool bufferOptSwitch(const std::string& bare, const std::string& value) {
-    if (bare != "opt-switch") return false;
     const std::string name = value.substr(0, value.find('='));
+    // -debug-switch for classes whose debug level only adds diagnostic
+    // log lines (the solution is the same).
+    if (bare == "debug-switch") return name == "GAMGAgglomeration";
+    if (bare != "opt-switch") return false;
     return name == "maxThreadFileBufferSize" || name == "maxMasterFileBufferSize";
 }
 }  // namespace
@@ -395,6 +398,12 @@ void takeOptions(std::vector<std::string>& args) {
         if (i + 1 >= args.size()) throw std::runtime_error(a + " needs a value");
         const std::string v = args[++i];
         if (bare == "opt-switch") continue;  // (no effect on the files)
+        if (bare == "debug-switch") {
+            notices().approximated("-debug-switch", v,
+                                   "the debug output of " + v.substr(0, v.find('=')) +
+                                       " is not written (it does not change the solution)");
+            continue;
+        }
         if (bare == "fileHandler")
             settings().kind = kindOf(v);
         else if (bare == "ioRanks")

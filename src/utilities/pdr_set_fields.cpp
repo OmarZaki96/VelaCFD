@@ -1946,7 +1946,16 @@ struct MeshIndex {
 
 MeshIndex classifyMesh(const PolyMesh& mesh, const Block& blk, double relTol, int prec) {
     std::cout << "Mesh\n  nPoints:" << mesh.nPoints() << "  nCells:" << mesh.nCells << "  nFaces:" << mesh.nFaces()
-              << "\nPDRblock\n  minEdgeLen:" << fmtNum(blk.minEdge, prec) << "\n";
+              << "\nPDRblock\n";
+    if (io::v2412Dialect()) {
+        // (v2412: the block's sizes too)
+        const label nx = blk.size(0), ny = blk.size(1), nz = blk.size(2);
+        std::cout << "  nPoints:" << (nx + 1) * (ny + 1) * (nz + 1) << "  nCells:" << nx * ny * nz
+                  << "  nFaces:" << nx * ny * (nz + 1) + nx * (ny + 1) * nz + (nx + 1) * ny * nz
+                  << "\n  min-edge:" << fmtNum(blk.minEdge, prec) << "\nClassifying ijk indexing... \n";
+    } else {
+        std::cout << "  minEdgeLen:" << fmtNum(blk.minEdge, prec) << "\n";
+    }
     const double tol = relTol * blk.minEdge;
     std::vector<L3> pointIndex(static_cast<std::size_t>(mesh.nPoints()));
     for (label p = 0; p < mesh.nPoints(); ++p) {
@@ -2849,6 +2858,7 @@ int runPDRsetFields(const std::vector<std::string>& argv) {
             const io::Dictionary bd =
                 io::readDictionary((fs::path(caseDir) / "system" / "PDRblockMeshDict").string(), popts);
             const auto grid = readPDRblockGrid(bd, prec);
+            if (pars.v2412) std::cout << pdrOuterReport(bd, prec);
             blk.minEdge = kGreat;
             for (int c = 0; c < 3; ++c) {
                 blk.g[c].p = grid[static_cast<std::size_t>(c)];

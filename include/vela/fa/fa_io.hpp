@@ -17,7 +17,15 @@
 
 namespace vela::fa {
 
-// Reads <time>/<name> as an area field on `mesh`.
+// Path of an area field file: <time>/<name>, or v2412's
+// <time>/finite-area/<name> when only that one exists.
+std::string areaFieldPath(const std::string& dataDir, const std::string& time, const std::string& name);
+// An area field file as read, with the area mesh's patches (any class).
+io::FieldData readAreaFieldData(const std::string& path, const FaMesh& mesh);
+// True when <time>/finite-area/ exists (v2412's layout of area fields).
+bool areaFieldsInSubdir(const std::string& dataDir, const std::string& time);
+
+// Reads <time>/<name> (or <time>/finite-area/<name>) as an area field on `mesh`.
 template <class T>
 AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, const std::string& name,
                            const FaMesh& mesh, EdgeLookup lookup = {});
@@ -44,6 +52,11 @@ io::FieldData volFieldFromArea(const PolyMesh& mesh, const FaMesh& fa, const std
 
 // faSchemes entry text (section default when the term is missing).
 std::string faScheme(const io::Dictionary& faSchemes, const std::string& section, const std::string& term);
+
+// v2606's suffix hint of a finite-area region model's field names
+// (`suffixing` in <coeffsName>, then in dict): "" without the entry or when
+// false, "_<region>" when true or "default", else the word itself.
+std::string suffixHint(const io::Dictionary& dict, const std::string& coeffsName, const std::string& region);
 // faSolution solver controls for a field.
 linalg::SolverControls faSolverControls(const io::Dictionary& faSolution, const std::string& field);
 // A dimensionedScalar entry ("name [dims] value", "[dims] value" or "value").

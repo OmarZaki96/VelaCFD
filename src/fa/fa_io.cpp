@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "vela/fv/fv_dicts.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
@@ -89,10 +90,31 @@ std::vector<io::PatchInfo> patchInfos(const FaMesh& mesh) {
 
 }  // namespace
 
+io::FieldData readAreaFieldData(const std::string& path, const FaMesh& mesh) {
+    const std::vector<io::PatchInfo> infos = patchInfos(mesh);
+    std::vector<label> sizes;
+    for (const FaPatch& p : mesh.patches) sizes.push_back(p.size());
+    return io::readField(path, &infos, &sizes, mesh.nFaces());
+}
+
+// v2412 keeps area fields in <time>/finite-area/; v1912 in <time>/.
+std::string areaFieldPath(const std::string& dataDir, const std::string& time, const std::string& name) {
+    const fs::path plain = fs::path(dataDir) / time / name;
+    const fs::path sub = fs::path(dataDir) / time / "finite-area" / name;
+    std::error_code ec;
+    if (!fs::exists(plain, ec) && fs::exists(sub, ec)) return sub.string();
+    return plain.string();
+}
+
+bool areaFieldsInSubdir(const std::string& dataDir, const std::string& time) {
+    std::error_code ec;
+    return fs::is_directory(fs::path(dataDir) / time / "finite-area", ec);
+}
+
 template <class T>
 AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, const std::string& name,
                            const FaMesh& mesh, EdgeLookup lookup) {
-    const std::string path = (fs::path(dataDir) / time / name).string();
+    const std::string path = areaFieldPath(dataDir, time, name);
     const std::vector<io::PatchInfo> infos = patchInfos(mesh);
     std::vector<label> sizes;
     for (const FaPatch& p : mesh.patches) sizes.push_back(p.size());
@@ -140,12 +162,14 @@ AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, 
             pf.value = pif();
         } else if (pd.type == "inletOutlet") {
             pf.kind = BcKind::InletOutlet;
-            pf.phiName = pd.dict.getOrDefault<std::string>("phi", "phi");
+            // (v2606 inletOutletFaPatchField: phi defaults to phis.)
+            const std::string phiDefault = io::esiVersion() >= 2606 ? "phis" : "phi";
+            pf.phiName = pd.dict.getOrDefault<std::string>("phi", phiDefault);
             pf.refValue = entry("inletValue");
             pf.value = pd.dict.found("value") ? entry("value") : pf.refValue;
             pf.refGrad.assign(n, zeroValue<T>());
             pf.valueFraction.assign(n, 0.0);
-            if (pf.phiName != "phi") pf.writeDict.setText("phi", pf.phiName);
+            if (pf.phiName != phiDefault) pf.writeDict.setText("phi", pf.phiName);
             pf.writeDict.set("inletValue", pd.dict.lookupStream("inletValue"));
         } else if (pd.type == "mixed") {
             pf.kind = BcKind::Mixed;
@@ -227,7 +251,7 @@ io::FieldData edgeFieldData(const FaMesh& mesh, const std::string& name, const i
 
 bool readEdgeScalarField(const std::string& dataDir, const std::string& time, const std::string& name,
                          const FaMesh& mesh, std::vector<double>& values) {
-    const std::string path = (fs::path(dataDir) / time / name).string();
+    const std::string path = areaFieldPath(dataDir, time, name);
     if (!fs::exists(path)) return false;
     const std::vector<io::PatchInfo> infos = patchInfos(mesh);
     std::vector<label> sizes;
@@ -322,5 +346,23 @@ template io::FieldData volFieldFromArea<double>(const PolyMesh&, const FaMesh&, 
                                                 const io::DimensionSet&, const std::vector<double>&);
 template io::FieldData volFieldFromArea<P3>(const PolyMesh&, const FaMesh&, const std::string&, const io::DimensionSet&,
                                             const std::vector<P3>&);
+
+// v2606's suffix hint (regionFaModel and fa::option `suffixing`, looked up in
+// <model>Coeffs, then in the dictionary): a switch that is false names the
+// fields without a suffix, a true one or "default" with "_<region>", any
+// other word is the suffix itself. Without the entry: no suffix.
+std::string suffixHint(const io::Dictionary& dict, const std::string& coeffsName, const std::string& region) {
+    std::string hint;
+    const io::Dictionary* coeffs = dict.findDict(coeffsName);
+    if (coeffs && coeffs->found("suffixing"))
+        hint = coeffs->get<std::string>("suffixing");
+    else if (dict.found("suffixing"))
+        hint = dict.get<std::string>("suffixing");
+    else
+        return "";
+    bool on = false;
+    if (hint == "0" || hint == "1" || io::parseSwitch(hint, on)) return (on || hint == "1") ? "_" + region : "";
+    return hint == "default" ? "_" + region : hint;
+}
 
 }  // namespace vela::fa

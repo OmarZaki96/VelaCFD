@@ -13,7 +13,10 @@
 #   and unequalBinWidth, yPlus with nutkWallFunction (v2412's viscous
 #   sublayer branch), volFieldValue CoV and writeFields, momentum with
 #   writeMomentum and its results averaged by valueAverage (v2412 file
-#   name), surfaceInterpolate of a missing field, norm (L1, max, composite),
+#   name; windowType approximate and exact; results of sets), multiply of
+#   two vectors and of a scalar and that tensor, grad of the flux phi, log
+#   and pow (with timeEnd at the end time: OpenFOAM's half-step rule),
+#   solverInfo residual fields of the PISO solves (vector components too), surfaceInterpolate of a missing field, norm (L1, max, composite),
 #   proudmanAcousticPower (v2412 field names without the object prefix),
 #   LambVector, and writePrecision of each object's file.
 # Fields and postProcessing tables must agree within 1e-9 of their largest
@@ -107,6 +110,9 @@ functions
     valueAverage1 { type valueAverage; libs (fieldFunctionObjects); functionObject momentum1;
         fields (momentum_x momentum_y momentum_z); window 0.01; windowType approximate; writePrecision 10;
         writeControl writeTime; }
+    valueAverage2 { type valueAverage; libs (fieldFunctionObjects); functionObject momentum1;
+        fields (momentum_x momentum_y momentum_z); window 0.012; windowType exact; writePrecision 10;
+        writeControl writeTime; }
     surfaceInterpolate1 { type surfaceInterpolate; libs (fieldFunctionObjects);
         fields ((U surfaceU) (divU surfaceDivU)); writeControl writeTime; }
     normL1 { type norm; libs (fieldFunctionObjects); field U; norm L1; result norm_U_L1; executeControl writeTime;
@@ -118,6 +124,23 @@ functions
     proudman1 { type proudmanAcousticPower; libs (fieldFunctionObjects); alphaEps 0.1; aRef 340; rhoInf 1.0;
         writeControl writeTime; }
     LambVector1 { type LambVector; libs (fieldFunctionObjects); field U; writeControl writeTime; }
+    multiplyUU { type multiply; libs (fieldFunctionObjects); fields (U U_0); result UU0; writeControl writeTime; }
+    multiplykUU { type multiply; libs (fieldFunctionObjects); fields (k UU0); result kUU0; writeControl writeTime; }
+    gradPhi1 { type grad; libs (fieldFunctionObjects); field phi; result gradPhi; writeControl writeTime; }
+    log1 { type log; libs (fieldFunctionObjects); field k; clip 1e-3; checkDimensions false; scale 1.5; offset 0.5;
+        result logk; timeEnd $END; writeControl writeTime; }
+    pow1 { type pow; libs (fieldFunctionObjects); field k; n 0.25; checkDimensions false; scale 0.5; offset 2.5;
+        result powk; timeEnd $END; writeControl writeTime; }
+    solverInfo1 { type solverInfo; libs (utilityFunctionObjects); fields (p U k); writeResidualFields true;
+        writeControl writeTime; }
+    sampleK { type sets; libs (sampling); interpolationScheme cell; setFormat raw; fields (k U);
+        sets (line { type uniform; axis x; start (0.0035 0.0525 0.005); end (0.0965 0.0525 0.005); nPoints 6; }); }
+    streamLine1 { type streamLine; libs (fieldFunctionObjects); U U; fields (U p k); setFormat vtk;
+        direction forward; lifeTime 2; cloud particleTracks; nSubCycle 1; interpolationScheme cellPoint;
+        seedSampleSet { type uniform; axis x; start (0.0035 0.0525 0.005); end (0.0965 0.0525 0.005); nPoints 6; }
+        writeControl writeTime; }
+    valueAverage3 { type valueAverage; libs (fieldFunctionObjects); functionObject sampleK;
+        fields ("average(k)" "max(line,k)" "size(line,k)"); writePrecision 10; writeControl writeTime; }
 }
 EOF
     } > "$c/system/controlDict"
@@ -184,9 +207,10 @@ EOF
 }
 
 FIELD_LIST="U p k epsilon nut blendingFactorField kTotal zeroGradient(epsilon) yPlus momentum1:momentum surfaceU
-norm_U_L1 norm_U_max norm_k_composite P_A L_P LambVector"
+norm_U_L1 norm_U_max norm_k_composite P_A L_P LambVector UU0 kUU0 gradPhi logk powk
+initialResidual:p initialResidual:Ux initialResidual:Uy initialResidual:k"
 IOFIELD_LIST="p_all U_all"
-POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1"
+POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1 valueAverage2 valueAverage3 sampleK sets/streamLine1"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     of=$WORK/of
@@ -196,7 +220,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"
     mkdir -p "$REF/fields" "$REF/postProcessing"
     for f in $FIELD_LIST $IOFIELD_LIST; do cp "$of/$END/$f" "$REF/fields/"; done
-    for d in $POST_LIST; do cp -r "$of/postProcessing/$d" "$REF/postProcessing/"; done
+    for d in $POST_LIST; do mkdir -p "$REF/postProcessing/$(dirname "$d")" && cp -r "$of/postProcessing/$d" "$REF/postProcessing/$d"; done
     echo "references written to $REF"
     exit 0
 fi

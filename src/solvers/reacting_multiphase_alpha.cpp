@@ -68,7 +68,13 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
             if (cn_ && k == nSub - 1)
                 for (Phase& ph : phases_)
                     if (ph.alpha00.has) ph.alpha00.v = ph.alpha->internal().clone();
-            for (std::size_t i = 0; i < np; ++i) psi0[i] = phases_[i].alpha->internal().clone();
+            // The first sub-cycle of a later outer corrector starts from the
+            // old level, which is the previous corrector's solution before
+            // clip (0, 1) / clamp_range (SMALL, 1 - SMALL): the clip stores
+            // the old level, so the sub-cycle does not store it again.
+            for (std::size_t i = 0; i < np; ++i)
+                psi0[i] =
+                    (k == 0 && phases_[i].hasAlpha0) ? phases_[i].alpha0.clone() : phases_[i].alpha->internal().clone();
             solveAlphasMultiphaseOnce(dts, psi0, rDtc);
             for (std::size_t i = 0; i < np; ++i) {
                 scalar* s = sums[i].values().data();

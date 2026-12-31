@@ -103,8 +103,10 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
         if (z.type.empty()) {
             const std::string k = labelsKey;
             z.type = k == "cellLabels" ? "cellZone" : k == "faceLabels" ? "faceZone" : "pointZone";
-            if (z.type == "faceZone") z.oriented = d.found("flipMap");
         }
+        // (OpenFOAM 13 ignores a `type` entry: a zone given one keeps no
+        // orientation without a flipMap either.)
+        if (z.type == "faceZone") z.oriented = d.found("flipMap");
         zones.push_back(std::move(z));
     }
     return zones;
@@ -129,6 +131,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("rotationCentre", c.rotationCentre);
     if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
     d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
+    d.readIfPresent("fraction", c.fraction);
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
     c.hasScale = d.found("scale");
@@ -641,6 +644,11 @@ PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate)
         } catch (const std::exception& e) {
             throw ParseError(dir + ": invalid mesh: " + e.what());
         }
+        try {
+            mesh.checkSymmetryPlanes(io::v2412Dialect());
+        } catch (const std::exception& e) {
+            throw ParseError(dir + ": " + e.what());
+        }
     }
     return mesh;
 }
@@ -836,11 +844,13 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         // (v2412 mappedPatch adds its own group, mappedWall "wall" then
         // "mappedPatch", when read.)
         std::vector<std::string> add;
-        // (OpenFOAM 14's processor patches are in no group when a utility
-        // makes them, as decomposePar does; read back from a boundary file
+        // (OpenFOAM 14's constraint patches are in no group when a utility
+        // makes them, as decomposePar does processor patches and
+        // extrudeMesh its empty/wedge sides; read back from a boundary file
         // they get their type's group like any constraint patch.)
-        const bool proc14 = foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic") &&
-                            (info->constructed || !info->dict.found("nFaces"));
+        const bool proc14 = foundationVersion() >= 14 && type != "wall" &&
+                            (info->constructed ||
+                             ((type == "processor" || type == "processorCyclic") && !info->dict.found("nFaces")));
         if (ownGroup.count(type) && !proc14) add.push_back(type);
         const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
         const bool readGroups = esi24 && !(info && info->constructed);
@@ -1120,6 +1130,12 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
                         continue;
                     }
                 }
+                // (A line marked \x01 is written unindented: the long
+                // form of a list in a patch entry, e.g. a v2412 scale table.)
+                if (!line.empty() && line[0] == '\x01') {
+                    s += line.substr(1) + "\n";
+                    continue;
+                }
                 s += "        " + line + "\n";
             }
             s += "    }\n";
@@ -1225,7 +1241,10 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
     // typed.
     const bool esi2412 = !foundation && esiVersion() >= 2412;
     if (esi2412 && !zones.empty()) {
-        std::string meta = "    meta\n    {\n        names           " + std::to_string(zones.size()) + " (";
+        // (v2606 drops the list size and starts the first zone on its own line.)
+        const bool esi2606 = esiVersion() >= 2606;
+        std::string meta = "    meta\n    {\n        names           " +
+                           (esi2606 ? std::string() : std::to_string(zones.size()) + " ") + "(";
         for (const Zone& z : zones) meta += " " + z.name;
         meta += " );\n    }\n";
         const std::size_t at = s.find("}\n// * * ");
@@ -1234,7 +1253,7 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
     if (zones.empty()) {
         s += "0()";
     } else if (esi2412) {
-        s += std::to_string(zones.size()) + "\n(";
+        s += std::to_string(zones.size()) + (esiVersion() >= 2606 ? "\n(\n" : "\n(");
         for (const Zone& z : zones) {
             s += z.name + "\n{\n    " + key("type") + z.type + ";\n    " + key(labelsKey);
             appendZoneList(s, "label", z.labels, opts, putLabel, true);
