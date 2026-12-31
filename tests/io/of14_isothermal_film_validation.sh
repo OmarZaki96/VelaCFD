@@ -14,6 +14,15 @@
 #     (OpenFOAM 13: 1/(delta/2 + 1e-8)).
 # Vela and OpenFOAM 14 agree to 1e-14 here, tolerance 1e-9. Must-fail
 # control: the same cases with an OpenFOAM 13 banner (OpenFOAM 13 rules).
+#   symmetry  the panel with symmetry planes on its two long sides
+#          (patch type symmetry) and a film already on it, drifting
+#          sideways (g has an x component): OpenFOAM's gradient fields take a
+#          constraint patch's type, so on the symmetry planes grad(U) starts
+#          from the transformed value (the tangential derivatives of the
+#          normal velocity drop out) before its normal component is set; it
+#          enters the explicit viscous stress there (OpenFOAM 13 and 14).
+#          Must-fail control: the sides as plain patches with slip, which
+#          OpenFOAM treats like symmetry everywhere except in that gradient.
 #   panelPar  the panel with a turbulentInlet thickness inlet, decomposed on
 #          2 processors (simple 2 1 1, the inlet split between them) and
 #          compared with OpenFOAM 14's decomposed run: each processor's
@@ -36,7 +45,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/of14IsothermalFilm"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_FILM_TOL:-1e-9}
-CASES=${VELA_FILM_CASES:-panel incline panelPar}
+CASES=${VELA_FILM_CASES:-panel incline symmetry panelPar}
 END=0.04
 NAMES="delta alpha U phi alphaRhoPhi"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -59,6 +68,17 @@ field() {  # file class dims internal boundary...
 setUp() {  # dir case [banner version]
     local c=$1 k=$2 ver=${3:-14} thetaAdv=90 g="(0 -9.81 0)"
     [ "$k" = incline ] && g="(0 -8.5 -4.905)"
+    # symmetry: the long sides as symmetry planes (symSlip: plain patches
+    # with slip, the must-fail control), a film on the whole panel at the
+    # start, drifting towards x = 0.5.
+    local symType=patch d0="uniform 0" U0="uniform (0 0 0)" sideU="sides { type noSlip; }"
+    local longU="" longS=""
+    if [ "$k" = symmetry ] || [ "$k" = symSlip ]; then
+        g="(2 -9.6 0)"; d0="uniform 5e-4"; U0="uniform (0.01 -0.05 0)"
+        [ "$k" = symmetry ] && symType=symmetry
+        if [ "$k" = symmetry ]; then longU="long { type symmetry; }"; longS="long { type symmetry; }"
+        else longU="long { type slip; }"; longS="long { type zeroGradient; }"; fi
+    fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     # x: side strip, inlet span, side strip; y: down the panel; z: the film
     # cell, wall at z = 0.
@@ -81,34 +101,39 @@ boundary
 (
     inlet { type patch; faces ((5 6 14 13)); }
     outlet { type patch; faces ((0 8 9 1) (1 9 10 2) (2 10 11 3)); }
-    sides { type patch; faces ((4 5 13 12) (6 7 15 14) (0 4 12 8) (3 11 15 7)); }
+    $sidesEntry
     wall { type filmWall; faces ((0 1 5 4) (1 2 6 5) (2 3 7 6)); }
     surface { type empty; faces ((8 12 13 9) (9 13 14 10) (10 14 15 11)); }
 );
 EOF2
     } > "$c/system/blockMeshDict"
+    local sidesEntry="sides { type patch; faces ((4 5 13 12) (6 7 15 14) (0 4 12 8) (3 11 15 7)); }"
+    if [ -n "$longU" ]; then
+        sidesEntry="sides { type patch; faces ((4 5 13 12) (6 7 15 14)); } long { type $symType; faces ((0 4 12 8) (3 11 15 7)); }"
+    fi
+    sed -i "s|\$sidesEntry|$sidesEntry|" "$c/system/blockMeshDict"
     local inlet="inlet { type fixedValue; value uniform 8e-4; }"
     [ "$k" = panelPar ] &&
         inlet="inlet { type turbulentInlet; fluctuationScale 0.2; referenceField uniform 8e-4; alpha 0.1; value uniform 8e-4; }"
     { header dictionary decomposeParDict
       echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }'
     } > "$c/system/decomposeParDict"
-    field "$c/0/delta" volScalarField "[0 1 0 0 0 0 0]" "uniform 0" \
+    field "$c/0/delta" volScalarField "[0 1 0 0 0 0 0]" "$d0" \
         "$inlet" \
         "outlet { type zeroGradient; }" \
-        "sides { type zeroGradient; }" \
+        "sides { type zeroGradient; }" $longS \
         "wall { type filmContactAngle; contactAngle { type gravitational; theta0 70; thetaAdv $thetaAdv; thetaRec 50; gTheta 0.1; } value uniform 0; }"
-    field "$c/0/U" volVectorField "[0 1 -1 0 0 0 0]" "uniform (0 0 0)" \
+    field "$c/0/U" volVectorField "[0 1 -1 0 0 0 0]" "$U0" \
         "inlet { type fixedValue; value uniform (0 -0.06 0); }" \
         "outlet { type zeroGradient; }" \
-        "sides { type noSlip; }" \
+        "$sideU" $longU \
         "wall { type noSlip; }"
     field "$c/0/p" volScalarField "[1 -1 -2 0 0 0 0]" "uniform 1e5" \
         "inlet { type zeroGradient; }" "outlet { type zeroGradient; }" \
-        "sides { type zeroGradient; }" "wall { type zeroGradient; }"
+        "sides { type zeroGradient; }" $longS "wall { type zeroGradient; }"
     field "$c/0/T" volScalarField "[0 0 0 1 0 0 0]" "uniform 300" \
         "inlet { type fixedValue; value uniform 300; }" "outlet { type zeroGradient; }" \
-        "sides { type zeroGradient; }" "wall { type fixedValue; value uniform 330; }"
+        "sides { type zeroGradient; }" $longS "wall { type fixedValue; value uniform 330; }"
     { header uniformDimensionedVectorField g
       printf 'dimensions [0 1 -2 0 0 0 0];\nvalue %s;\n' "$g"
     } > "$c/constant/g"
@@ -217,6 +242,9 @@ for k in $CASES; do
     if [ "$k" = panelPar ]; then
         setUp "$WORK/control-$k" "$k"
         runVela "$WORK/control-$k" "$k" serial
+    elif [ "$k" = symmetry ]; then
+        setUp "$WORK/control-$k" symSlip
+        runVela "$WORK/control-$k" "$k"
     else
         setUp "$WORK/control-$k" "$k" 13
         runVela "$WORK/control-$k" "$k"

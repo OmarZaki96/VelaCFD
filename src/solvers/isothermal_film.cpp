@@ -572,6 +572,28 @@ fv::VolField<GradType<T>> IsothermalFilmSolver::filmGrad(const fv::VolField<T>& 
         parallel_for(nb, VELA_LAMBDA(label b) { s[b] = cmptMultiply(a[b], ci[own[nInt + b]]) + bc[b]; });
     }
     gradBoundaryKernel<T>(v.m, nb, v.boundaryActive, g.internal().data(), sn.data(), g.boundary().data());
+    // Constraint patches (symmetry, wedge): OpenFOAM's gradient field takes
+    // the patch's constraint type, so its boundary value starts from that
+    // patch field's transformed value, not the cell's, before the normal
+    // component is set to the snGrad (gaussGrad::correctBoundaryConditions).
+    for (label i = 0; i < g.nPatches(); ++i) {
+        const fv::PatchField<GradType<T>>& gp = g.patchField(i);
+        const std::string t = gp.type();
+        if (gp.size() == 0 || !(t == "symmetryPlane" || t == "symmetry" || t == "wedge")) continue;
+        gp.evaluate(g.internal().data(), g.boundary().data());
+        const FvMeshView mm = v.m;
+        const label start = gp.start(), nInt = mm.nInternalFaces;
+        const T* s = sn.data();
+        GradType<T>* gb = g.boundary().data();
+        parallel_for(
+            gp.size(), VELA_LAMBDA(label k) {
+                const label f = start + k;
+                const label b = f - nInt;
+                const Vec3 n = mm.Sf[f] / mm.magSf[f];
+                const GradType<T> base = gb[b];
+                gb[b] = base + outerProduct(n, s[b] - dotNG(n, base));
+            });
+    }
     g.updateGhosts();
     return g;
 }
