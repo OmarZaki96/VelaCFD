@@ -347,7 +347,11 @@ ltsParallel() {  # dir command...
     printf '\nstartFrom startTime;\nstartTime 3;\nendTime 6;\n' >> "$cd_"
     (cd "$c" && "$@" > log.second 2>&1 < /dev/null && reconstructPar -latestTime > log.reconstructPar 2>&1)
 }
-MPIRUN=${MPIRUN:-"mpirun --oversubscribe$([ "$(id -u)" = 0 ] && echo " --allow-run-as-root")"}
+# (Not "$([ root ] && echo ...)": as a non-root user that substitution
+# fails, and under set -e the assignment then ends the script silently.)
+asRoot=""
+if [ "$(id -u)" = 0 ]; then asRoot=" --allow-run-as-root"; fi
+MPIRUN=${MPIRUN:-"mpirun --oversubscribe$asRoot"}
 mk lts_par "$WORK/lts"
 mk lts_par_vela "$WORK/lts"
 ltsParallel "$WORK/lts_par" $MPIRUN -np 2 coalChemistryFoam -parallel ||
