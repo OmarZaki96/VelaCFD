@@ -18,6 +18,12 @@
 #                      Euler. OpenFOAM counts the mesh as moving only once
 #                      it has moved in this run, so the first restarted step's
 #                      fvc::div(fvc::absolute(phi)) has no mesh flux: 2e-7 off.
+#  fluidMrfMoving13    fluidMrf13's box in oscillating linear motion as well,
+#                      Euler. OpenFOAM's motion correction takes the frame
+#                      flux off the mass flux without the density
+#                      (MRF.makeRelative(phi)), and its rhoUf and ddtCorr hold
+#                      the flux absolute to the zones: Vela was 10% off in U
+#                      from the first step.
 # Vela and OpenFOAM agree to about 1e-11; tolerance 1e-9. Must-fail control:
 # vofMrf13's omega 20 -> 20.01 rpm.
 #
@@ -37,13 +43,13 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/compressibleRestart"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_COMPRESSIBLE_RESTART_TOL:-1e-9}
-CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13"}
+CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 export OMP_NUM_THREADS=1
 
 times() {  # case -> "mid end"
-    case $1 in vofMrf13) echo "0.01 0.02" ;; *) echo "0.2 0.4" ;; esac
+    case $1 in vofMrf13) echo "0.01 0.02" ;; fluidMrfMoving13) echo "0.04 0.1" ;; *) echo "0.2 0.4" ;; esac
 }
 names() {
     case $1 in vofMrf13) echo "U p_rgh alpha.water" ;; *) echo "U p T" ;; esac

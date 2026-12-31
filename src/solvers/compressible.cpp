@@ -3086,7 +3086,10 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     // With MRF zones the correction is zeroed on the zone faces
     // (MRF.zeroFilter) before it is added.
     std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-    if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+    // (OpenFOAM 13/14 on a moving mesh: rhoUf holds the absolute mass flux,
+    // no zeroFilter either.)
+    if (!mrf_->empty() && !foundationMrf && !(io::foundationDialect() && meshDynamic()))
+        ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
     const scalar fixedCoeff = schemes_.ddt("ddt(rho,U)").ddtPhiCoeff;  // backward <coeff>
@@ -4131,6 +4134,11 @@ void CompressibleSolver::correctPhiAfterMotion() {
     const fv::FvView v = ctx.view();
     fv::volVectorField& U = *U_;
     fv::volScalarField& p = *p_;
+    // OpenFOAM 13/14 with MRF zones (motionCorrector): the MRFnoSlip walls
+    // hold the zone's Omega x r, and the corrected flux is made relative to
+    // the zones afterwards.
+    const bool foundationMrf = io::foundationDialect() && !mrf_->empty();
+    if (foundationMrf) mrf_->correctBoundaryVelocity(U);
     // correctUphiBCs(rho, U, phi): on patches where U is fixed, the mass
     // flux of U's (moved) boundary values.
     {
@@ -4211,6 +4219,10 @@ void CompressibleSolver::correctPhiAfterMotion() {
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] += b[f]; });
         }
     }
+    // (OpenFOAM 13/14's motionCorrector calls the volumetric
+    // MRF.makeRelative(phi_) on this mass flux: the frame flux is taken
+    // off without the density.)
+    if (foundationMrf) mrf_->makeRelative(*phi_);
 }
 
 void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass) {
@@ -4234,6 +4246,16 @@ void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass
     const scalar* rf = rhof.values().data();
     const scalar* m = ddtMeshPhi().data();  // fvc::absolute(phi, rho, U)
     const scalar* ph = phi_->values().data();
+    // OpenFOAM 13/14 with MRF zones (fvc::correctRhoUf(rhoUf, rho, U, phi,
+    // MRF)): the flux made absolute to the zones as well.
+    Array<scalar> frame;
+    if (io::foundationDialect() && !mrf_->empty()) {
+        frame = Array<scalar>(v.m.nFaces);
+        scalar* fr = frame.data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { fr[f] = 0; });
+        mrf_->makeAbsolute(frame);
+    }
+    const scalar* fr = frame.size() ? frame.data() : nullptr;
     Vec3* uf = Uf_.data();
     parallel_for(
         v.m.nFaces, VELA_LAMBDA(label f) {
@@ -4242,7 +4264,7 @@ void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass
                 return;
             }
             const Vec3 n = v.m.Sf[f] / v.m.magSf[f];
-            const scalar phiAbs = ph[f] + rf[f] * m[f];
+            const scalar phiAbs = ph[f] + rf[f] * m[f] + (fr ? rf[f] * fr[f] : scalar(0));
             uf[f] = u[f] + n * (phiAbs / v.m.magSf[f] - dot(n, u[f]));
         });
 }
@@ -5761,3 +5783,4 @@ int RhoPimpleAdiabaticSolver::run() {
 }
 
 }  // namespace vela::solvers
+
