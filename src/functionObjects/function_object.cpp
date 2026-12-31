@@ -770,11 +770,12 @@ void FunctionObjectList::execute() {
 
 void FunctionObjectList::writeState() const {
     std::string body;
-    // (v2412 adds triggerIndex when it is first set, after the entries
-    // there by then; v1912 order kept.)
-    const bool triggerLast = io::v2412Dialect();
-    if (host_.triggerIndex != std::numeric_limits<int>::min() && !triggerLast)
-        body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
+    // OpenFOAM (every version) adds triggerIndex when it is first set, after
+    // the entries there by then: those made at construction, and the
+    // write-time ones once they have been written.
+    const bool triggerSet = host_.triggerIndex != std::numeric_limits<int>::min();
+    if (triggerSet && triggerPos_ < 0) triggerPos_ = writeEntriesWritten_ ? 1 : 0;
+    const std::string trigger = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     // v2412 keeps every object's results in one dictionary, under the sha1
     // of "results". It appears at the first execution: after the
     // dictionaries made at construction, before those written at write
@@ -786,11 +787,14 @@ void FunctionObjectList::writeState() const {
     std::string results;
     for (const auto& it : items_) results += it->fo->resultsEntry();
     if (!results.empty()) parts.push_back("cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
+    if (triggerSet && triggerPos_ == 0) parts.push_back(trigger);
     for (const auto& it : items_)
         if (!it->fo->stateAtConstruction())
-            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
-    if (host_.triggerIndex != std::numeric_limits<int>::min() && triggerLast)
-        parts.push_back("triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n");
+            if (std::string e = it->fo->stateEntry(); !e.empty()) {
+                parts.push_back(std::move(e));
+                writeEntriesWritten_ = true;
+            }
+    if (triggerSet && triggerPos_ == 1) parts.push_back(trigger);
     for (const std::string& e : parts) {
         if (!body.empty()) body += "\n";
         body += e;

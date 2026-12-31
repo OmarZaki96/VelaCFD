@@ -646,6 +646,11 @@ public:
 
 private:
     void writeState() const;
+    // Where triggerIndex goes in the state dictionary: OpenFOAM keeps the
+    // order entries were added, so it follows the entries there when it was
+    // set (-1 until then; 0 before the write-time entries, 1 after them).
+    mutable int triggerPos_ = -1;
+    mutable bool writeEntriesWritten_ = false;
     struct Item;
     Host& host_;
     std::vector<std::unique_ptr<Item>> items_;

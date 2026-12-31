@@ -896,7 +896,9 @@ bool hasRestartState(const Host& host, const std::string& name) {
 
 RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    v2412_ = io::v2412Dialect();
+    // (v2412's form from v2206: canRestart, conditions reset at a trigger,
+    // valueAverageBase averages)
+    v2412_ = io::v2412Dialect() || io::esiSince(2206);
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     const io::Dictionary& conds = dict.subDict("conditions");
     int ungrouped = -1;
@@ -977,11 +979,17 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
         host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
     if (std::filesystem::exists(state)) {
         const io::Dictionary all = io::readDictionary(state);
-        if (const io::Dictionary* own = all.findDict(name_))
+        if (const io::Dictionary* own = all.findDict(name_)) {
             for (Condition& c : conditions_)
                 if (c.type == "maxDuration" && !c.resetOnRestart)
                     if (const io::Dictionary* cd = own->findDict(c.name))
-                        if (cd->found("startTime")) c.startTime = cd->get<double>("startTime");
+                        if (cd->found("startTime")) c.startTime = c.keptStart = cd->get<double>("startTime");
+            // (before v2206: a control that set its trigger stays off)
+            if (!v2412_ && own->found("active")) {
+                active_ = stateActive_ = own->get<bool>("active");
+                stateSet_ = true;
+            }
+        }
     }
 }
 
@@ -1192,6 +1200,7 @@ bool RunTimeControl::applyAverage2412(Condition& c, std::string& detail) {
 // averageCondition::reset (v2412): the fields' state cleared, iter 0; the
 // means (results) stay.
 void RunTimeControl::resetCondition(Condition& c) const {
+    if (c.type == "maxDuration") c.startTime = -1;  // (counts again from its next check)
     if (c.type != "average") return;
     std::fill(c.totalTime.begin(), c.totalTime.end(), 0.0);
     for (auto& t : c.windowTimes) t.clear();
@@ -1251,19 +1260,21 @@ void RunTimeControl::readRestart2412() {
 // trigger was set.
 std::string RunTimeControl::stateEntry() const {
     if (!v2412_) {
-        // Before v2412's state form: only maxDuration's start is kept.
+        // Before v2412's state form: maxDuration's start, and active once
+        // the trigger was set.
         std::string s;
         for (const Condition& c : conditions_)
-            if (c.type == "maxDuration" && c.startTime >= 0)
-                s += "    " + c.name + "\n    {\n" + rtcKeyword("        ", "startTime") + rtcNumber(c.startTime) +
+            if (c.type == "maxDuration" && c.keptStart >= 0)
+                s += "    " + c.name + "\n    {\n" + rtcKeyword("        ", "startTime") + rtcNumber(c.keptStart) +
                      ";\n    }\n";
+        if (stateSet_) s += rtcKeyword("    ", "active") + (stateActive_ ? "1" : "0") + ";\n";
         return s.empty() ? s : name_ + "\n{\n" + s + "}\n";
     }
     std::string s = name_ + "\n{\n";
     for (const Condition& c : conditions_) {
         s += "    " + c.name + "\n    {\n";
-        if (c.type == "maxDuration" && c.startTime >= 0)
-            s += rtcKeyword("        ", "startTime") + rtcNumber(c.startTime) + ";\n";
+        if (c.type == "maxDuration" && c.keptStart >= 0)
+            s += rtcKeyword("        ", "startTime") + rtcNumber(c.keptStart) + ";\n";
         if (c.type == "average") {
             for (std::size_t i = 0; i < c.fields.size(); ++i) {
                 s += "        " + c.fields[i] + "\n        {\n";
@@ -1363,7 +1374,7 @@ void RunTimeControl::execute() {
         } else if (c.type == "maxDuration") {
             // Simulated time since the first check (OpenFOAM's
             // maxDurationCondition), not the clock.
-            if (c.startTime < 0) c.startTime = host_.time();
+            if (c.startTime < 0) c.startTime = c.keptStart = host_.time();
             const double elapsed = host_.time() - c.startTime;
             ok = elapsed >= c.value;
             detail += "    maxDuration: " + c.name + "\n        Completed " + host_.num(elapsed) + " out of " +
@@ -1399,6 +1410,8 @@ void RunTimeControl::execute() {
         // v1912: the trigger index only grows; the control then stops.
         if (trigger_ > host_.triggerIndex) host_.triggerIndex = trigger_;
         active_ = false;
+        stateSet_ = true;  // (every version records active false)
+        stateActive_ = false;
         if (v2412_) {
             // v2412 records active/canRestart and resets the conditions.
             canRestart_ = true;

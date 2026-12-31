@@ -13,6 +13,9 @@
 #  - Curle at observer points: v2412's form (observer<i>.dat) from v2006.
 #  - fieldAverage with an exact window: its state keeps windowTimes and
 #    windowFieldNames in every release (OpenFOAM's restart needs them).
+#  - runTimeControl setting a trigger after 0.005 s: v1912's state
+#    (active 0) to v2112, v2412's from v2206 (canRestart, the condition
+#    counting again); triggerIndex after the entries there when it was set.
 #  - ensightWrite (ascii): the geometry file names the release that wrote it.
 #  - wallShearStress with writeFields no: the field is written all the
 #    same before v2306, which brought writeFields.
@@ -87,6 +90,7 @@ functions
     $norm
     ens1 { type ensightWrite; libs (utilityFunctionObjects); fields (p); format ascii; writeControl writeTime; }
     curle1 { type Curle; libs (fieldFunctionObjects); patches (movingWall); c0 340; input point; output point; observerPositions ((0.05 0.2 0.005) (0.2 0.05 0.005)); }
+    rtc1 { type runTimeControl; libs (utilityFunctionObjects); conditions { c1 { type maxDuration; duration 0.005; } } satisfiedAction setTrigger; trigger 1; }
     faW { type fieldAverage; libs (fieldFunctionObjects); writeControl writeTime; fields ( p { mean on; prime2Mean off; base iteration; window 2; windowType exact; allowRestart no; } ); }
     si1 { type surfaceInterpolate; libs (fieldFunctionObjects); fields ((U Uf)); }
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
@@ -149,8 +153,16 @@ EOF
 keep() {  # case out
     rm -rf "$2"; mkdir -p "$2"
     cp -r "$1/postProcessing" "$2/"
-    # fieldAverage's state (OpenFOAM's restart reads the window entries)
-    awk '/^faW$/{p=1} p{print} p&&/^}$/{exit}' "$1/0.02/uniform/functionObjects/functionObjectProperties" > "$2/faState"
+    # The function objects' state (OpenFOAM's restart reads it), without the
+    # results dictionary ("results", later the sha1 of it) and the sets'
+    # file names, which Vela does not keep.
+    python3 - "$1/0.02/uniform/functionObjects/functionObjectProperties" "$2/state" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+s = s[s.index('}', s.index('FoamFile')) + 1:]
+s = re.sub(r'\n(results|cdf7e925f5746741c316f5fbcf39ad0dfca90775|sets1)\n\{\n.*?\n\}\n', '\n', s, flags=re.S)
+open(sys.argv[2], 'w').write(s)
+PY
     # (ensightWrite names its .case file after the case directory)
     for f in "$2"/postProcessing/*/*.case; do if [ -f "$f" ]; then mv "$f" "$(dirname "$f")/case.case"; fi; done
     mkdir -p "$2/0.02"
