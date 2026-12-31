@@ -470,7 +470,10 @@ int runTopoSet(const std::vector<std::string>& argv) {
                                         io::fileExists((setsDir / name).string() + ".gz"))) {
                     const std::vector<label> read = io::readSetLabels((setsDir / name).string());
                     // HashTable::readTable: reserve(size), then insert in file order.
-                    hash = LabelHashModel();
+                    // (ESI v2006 to v2312 read into the default table of 128 and
+                    // grow it only past 64 labels; from v2406 the table is new.)
+                    const bool table128 = !io::foundationDialect() && !io::esiSince(2406);
+                    hash = table128 ? LabelHashModel(128) : LabelHashModel();
                     hash.reserve(static_cast<label>(read.size()));
                     for (label l : read) {
                         in[static_cast<std::size_t>(l)] = 1;

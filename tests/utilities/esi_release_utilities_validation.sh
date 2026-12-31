@@ -7,8 +7,9 @@
 # release that introduced it (io::esiSince). The case is a graded 2-D
 # channel (30x12 cells); the compared utilities:
 #  - topoSet (box, cylinder, cylinder annulus, sphere, patch, face and
-#    nearest sources, a cellZoneSet): sets and zones list
-#    their elements in hash order from v2006 (v1912: sorted).
+#    nearest sources, a cellZoneSet, a subtraction): sets and zones list
+#    their elements in hash order from v2006 (v1912: sorted); a set read
+#    back for the subtraction goes into a table of 128 before v2406.
 #  - checkMesh -writeFields '(nonOrthoAngle cellVolume)': written from
 #    v2006 (v1912 has no -writeFields).
 #  - foamToEnsight: the v2412 converter from v2106, whose case file names
@@ -102,6 +103,7 @@ actions
     { name z0; type cellZoneSet; action new; source setToCellZone; set c0; }
     { name c5; type cellSet; action new; source zoneToCell; zone z0; }
     { name c6; type cellSet; action new; source nearestToCell; points ((0.1 0 0) (0.2 0.01 0)); }
+    { name c1; type cellSet; action subtract; source boxToCell; box (-1 -1 -1) (0.005 0 1); }
 );
 EOF
     } > "$c/system/topoSetDict"
