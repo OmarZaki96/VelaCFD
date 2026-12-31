@@ -41,6 +41,14 @@
 # every pressure corrector. U and p to 1e-12; control: a v2006 banner must
 # FAIL (p 7e-3).
 #
+# Case zoneHeaders: v2212's cavity blockMeshDict with the block in a
+# cellZone, 4x4 cells (tests/io/data/esiZoneHeaders). Since v2106 every
+# ESI header carries the arch entry (and a note before the class) and a
+# zone file lists the zone names under `meta`; since v2112 each zone
+# starts right after the bracket with its entries in keyword columns.
+# cellZones and owner must equal OpenFOAM v2212's text from FoamFile on;
+# control: a v2012 banner (v1912's forms) must FAIL.
+#
 # Usage: tests/io/esi_release_rules_validation.sh <build-dir> [work-dir]
 set -eo pipefail
 trap 'echo "esi_release_rules_validation.sh: failed at line $LINENO" >&2' ERR
@@ -184,6 +192,33 @@ banner "$X" v2006
 run "$X" blockMesh
 run "$X"
 mustfail crankNicolson2006 compare "$REF/v2212-0.02" "$X/0.02" 1e-12 U p
+
+REF="$HERE/data/esiZoneHeaders"
+echo "== VelaCFD meshes a v2212 cavity with a cellZone: header and zone file text"
+sametext() { # ref-dir mesh-dir files...
+    local r=$1 m=$2 f bad=0; shift 2
+    for f in "$@"; do
+        if diff <(gzip -dc "$r/v2212-$f.gz") <(sed -n '/^FoamFile/,$p' "$m/$f") > /dev/null; then
+            echo "   $f: same text"
+        else
+            echo "   $f: text differs  FAILED"; bad=1
+        fi
+    done
+    return $bad
+}
+Z="$WORK/zoneHeaders"
+unpack "$REF" "$Z"
+if run "$Z" blockMesh && sametext "$REF" "$Z/constant/polyMesh" cellZones owner; then
+    echo "   PASS"
+else
+    echo "   FAILED"; FAILED="$FAILED zoneHeaders"
+fi
+X="$WORK/zoneHeaders2012"
+unpack "$REF" "$X"
+sed -i -E "s/(Version: *)v[0-9]+/\1v2012/" "$X/system/blockMeshDict"
+banner "$X" v2012
+run "$X" blockMesh
+mustfail zoneHeaders2012 sametext "$REF" "$X/constant/polyMesh" cellZones owner
 
 if [ -n "$FAILED" ]; then
     echo "esi_release_rules_validation.sh: FAILED:$FAILED"
