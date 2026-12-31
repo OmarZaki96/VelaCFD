@@ -1988,9 +1988,10 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
                         throw std::runtime_error(pp.type + ": this solver gives no patch forces");
                     services_->patchForce(patchIndex(pp), pp.rhoName, pp.rhoInf, pp.body->momentPoint(), F, M);
                 }
-                // v2412 looks g up in the database when the condition does
-                // not give it (v1912: only the condition's own g).
-                if (io::v2412Dialect() && !pp.uncoupled && services_ && services_->gravity && !pp.gFromDict)
+                // ESI v2006 and later (sixDoFRigidBodyDisplacement) look g up
+                // in the database when the condition does not give it
+                // (v1912: only the condition's own g).
+                if (io::esiSince(2006) && !pp.uncoupled && services_ && services_->gravity && !pp.gFromDict)
                     pp.body->setGravity(*services_->gravity);
                 pp.body->solveBody(deltaT, F, M, firstIter);
                 for (std::size_t k = 0; k < pp.points.size(); ++k)
