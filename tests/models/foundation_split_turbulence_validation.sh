@@ -2,7 +2,7 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of OpenFOAM 13 and 14 RAS models on decomposed cases,
+# Validation gate of OpenFOAM 13 and 14 RAS models, mostly on decomposed cases,
 # restarted from developed flows on a 2-D backward-facing step (1400 cells),
 # split in two in x, against OpenFOAM's own 2-process results
 # (data/foundationSplitTurbulence.tar.gz):
@@ -19,6 +19,11 @@
 #    solve while the wall function sets the wall cells, and DepsilonEff's
 #    processor values are computed from them; VelaCFD used the new wall
 #    cells: nut 2e-3 off by iteration 2.
+#  - v2f: OpenFOAM 13, v2f with v2/f wall functions, serial, three steady
+#    iterations from 400. v2's floor v2Min is small, which in OpenFOAM 13/14
+#    is the machine epsilon (2.2e-16); VelaCFD used ESI's 1e-15, so in the
+#    recirculation corner where k sits at its floor v2 was raised and f was
+#    2.4e-3 off by iteration 3.
 # Must-fail control: the sst case run serial (OpenFOAM's own serial run is
 # 1.7e-5 from its split one).
 # Skipped when mpirun is missing.
@@ -65,9 +70,9 @@ check() {  # name source time fields...
     local n=$1 s=$2 t=$3
     shift 3
     if python3 "$FIELDS" "$WORK/$n/$t" "$DATA/$s/ref" "$TOL" "$@"; then
-        echo "PASS: $n ($s, 2 processors)"
+        echo "PASS: $n ($s)"
     else
-        echo "FAIL: $n ($s, 2 processors)"; fail=1
+        echo "FAIL: $n ($s)"; fail=1
     fi
 }
 
@@ -75,6 +80,8 @@ run sst of13/sst 2
 check sst of13/sst 401 omega k nut U p
 run lrr of14/lrr 2
 check lrr of14/lrr 403 nut epsilon R k U p
+run v2f of13/v2f 1
+check v2f of13/v2f 403 f v2 nut k epsilon U p
 
 run control of13/sst 1
 if python3 "$FIELDS" "$WORK/control/401" "$DATA/of13/sst/ref" "$TOL" omega k nut > "$WORK/control/compare.log" 2>&1; then
