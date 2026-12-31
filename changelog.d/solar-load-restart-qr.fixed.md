@@ -1,0 +1,1 @@
+- solarLoad radiation reads `qr` from the start time when the file is there, as OpenFOAM does in every version. A restarted case whose walls take `qr` (externalWallHeatFluxTemperature, coupled temperature walls) saw zero radiative flux on its first step: the floor of a v2412 solar room was 0.13 K off.

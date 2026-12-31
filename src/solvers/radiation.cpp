@@ -2315,7 +2315,7 @@ public:
     // embedded: the solar part of viewFactor (useSolarLoad), which takes
     // only the direct (and reflected) flux of each band.
     SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
-              long long solverFreq, bool embedded = false);
+              long long solverFreq, bool embedded = false, const std::string& startTime = "");
 
     // EEqn += Ru: the sunlight absorbed by walls whose qr is not coupled
     // (v1912 deposits it in the wall's cell).
@@ -2401,7 +2401,7 @@ private:
 };
 
 SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
-                     long long solverFreq, bool embedded)
+                     long long solverFreq, bool embedded, const std::string& startTime)
     : Radiation(solverFreq), ctx_(ctx), log_(log) {
     if (!embedded) log_ << "Selecting radiationModel solarLoad\n";
     if (!embedded)
@@ -2704,7 +2704,10 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
                 std::make_unique<fv::volScalarField>(ctx, "qreflective_" + std::to_string(b), scalar(0), "calculated"));
     }
 
-    qr_ = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+    // qr is READ_IF_PRESENT in every version: a restart's walls (external
+    // and coupled temperature conditions with qr) see the written flux on
+    // the first step, before the load is calculated again.
+    qr_ = startQr(ctx, c, startTime, !embedded && !startTime.empty());
     for (std::size_t b = 0; b < spectral_.size(); ++b)
         qprimary_.push_back(
             std::make_unique<fv::volScalarField>(ctx, "qprimaryRad_" + std::to_string(b), scalar(0), "calculated"));
@@ -3414,7 +3417,7 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
     if (model == "laserDTRM")
         r = makeLaserDTRM(ctx, c, schemes, thermo, log, d, freq);
     else if (model == "solarLoad")
-        r = std::make_unique<SolarLoad>(ctx, c, log, d, freq);
+        r = std::make_unique<SolarLoad>(ctx, c, log, d, freq, false, startTime);
     else if (model == "viewFactor")
         r = std::make_unique<ViewFactor>(ctx, c, startTime, thermo, log, d, freq);
     else if (model == "fvDOM")
