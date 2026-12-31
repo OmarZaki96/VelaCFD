@@ -1111,7 +1111,7 @@ void Sets::write() {
         std::vector<double> sum, mn, mx;
         long long size = 0;
     };
-    const bool v2412Results = io::v2412Dialect() && !io::foundationDialect();
+    const bool v2412Results = io::esiSince(2206);  // (the coordSetWriter rewrite of v2206)
     std::vector<Ensemble> ensemble(sf.size() + vf.size() + tNames.size());
     for (const Set& set : sets_) {
         // Row per sample: key, priority, x, y, z, scalars..., vectors...,
@@ -4841,7 +4841,8 @@ void Surfaces::write() {
             // v2412's surface writer (vtk::polyWriter) gives the connectivity
             // block a byte count four times too large (the data is right;
             // v2606 writes it right).
-            const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+            // (the same in every release from v2006: checked v2006 to v2412)
+            const bool esi2412 = io::esiSince(2006);
             // (and its ascii formatter puts 9 items on a line, v1912's 6)
             writeVtp(path, host_.timeName(), host_.time(), P, s.fmt.vtpAscii, points, conn, offsets, s.interpolate,
                      arrays, esi2412 && io::esiVersion() < 2606 ? 4 : 1, esi2412);
