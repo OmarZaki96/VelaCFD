@@ -1362,9 +1362,13 @@ std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label pa
         if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
     }
-    if (t == "fixedFluxPressure") {
-        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
-        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
+    // OpenFOAM (v1912 to 14): read with both "value" and "gradient", the
+    // file's value stays until the first evaluation (initialValueFromFile);
+    // without either, the value is the cells' and the gradient zero.
+    if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
+        if (spec.dict && (spec.value.empty() || spec.gradient.empty())) spec.value.clear();
+        if (spec.value.empty() || spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
     }
     // interfaceTrackingFvMesh's free surface: the gradient (velocity) and
     // the value (pressure) are set by the solver at each mesh update
@@ -1385,10 +1389,6 @@ std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label pa
                 spec.value[k] = FieldTraits<T>::uniform(static_cast<scalar>(pa[k]));
         }
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
-    }
-    if (t == "fixedFluxExtrapolatedPressure") {
-        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
-        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
     }
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||

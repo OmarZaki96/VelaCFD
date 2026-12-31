@@ -248,6 +248,10 @@ public:
     // is not known until the first update.
     // OpenFOAM 13's multiphaseExternalTemperature (externalTemperature)
     // also starts from the file's value, with the file's coefficients.
+    // fixedFluxPressure (and fixedFluxExtrapolatedPressure) read with both
+    // "value" and "gradient" keep the file's value until their first
+    // evaluation, as every OpenFOAM version's dictionary constructor
+    // (restarts from written results: the value is not the gradient's).
     bool initialValueFromFile() const override {
         return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_ || fileValueAndGradient_;
     }
