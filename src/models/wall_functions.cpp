@@ -1436,6 +1436,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
         Vec3 ctr, area;
         int rank;
         label face;
+        scalar data = 0;  // the wall face's y* (WallLocationYPlus)
     };
     std::vector<RemoteWall> remote;
     std::map<std::pair<int, label>, label> remoteId;
@@ -1458,8 +1459,11 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             if (diff < kSmall || (x.distSqr > kSmall && diff / x.distSqr < scalar(0.01))) return false;
         }
         // WallLocationYPlus::update: no change where y/y* reaches the cut-off.
-        if (wallData && yPlusCutOff > 0 && w.wall < nF &&
-            dd / (*wallData)[static_cast<std::size_t>(w.wall - nIn)] >= yPlusCutOff)
+        // (A wall face of another processor carries its own y*.)
+        if (wallData && yPlusCutOff > 0 && (w.wall < nF || w.wall >= nT) &&
+            dd / (w.wall < nF ? (*wallData)[static_cast<std::size_t>(w.wall - nIn)]
+                              : remote[static_cast<std::size_t>(w.wall - nT)].data) >=
+                yPlusCutOff)
             return false;
         x.distSqr = dist2;
         x.wall = w.wall;
@@ -1561,7 +1565,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
         if (procs.empty() || !procWalls) return;
         struct Head {
             label changed, rank, face, nPts;
-            scalar distSqr;
+            scalar distSqr, data;
         };
         std::vector<std::vector<Head>> sendH(procs.size()), recvH(procs.size());
         std::vector<std::vector<Vec3>> sendP(procs.size()), recvP(procs.size());
@@ -1569,7 +1573,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             const ProcFaces& q = procs[k];
             for (label f : q.faces) {
                 const Info& x = faceInfo[static_cast<std::size_t>(f)];
-                Head h{0, -1, -1, 0, x.distSqr};
+                Head h{0, -1, -1, 0, x.distSqr, 0};
                 if (faceChanged[static_cast<std::size_t>(f)] && x.valid()) {
                     h.changed = 1;
                     if (x.wall < nT) {
@@ -1578,6 +1582,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
                         const label n = mesh.faceSize(x.wall);
                         const label* fv = mesh.face(x.wall);
                         h.nPts = n + 1;
+                        if (wallData && x.wall < nF) h.data = (*wallData)[static_cast<std::size_t>(x.wall - nIn)];
                         sendP[k].push_back(fanC[static_cast<std::size_t>(x.wall)]);
                         for (label j = 0; j < n; ++j) sendP[k].push_back(mesh.points[fv[j]]);
                     } else {
@@ -1585,6 +1590,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
                         h.rank = r.rank;
                         h.face = r.face;
                         h.nPts = static_cast<label>(r.pts.size()) + 1;
+                        h.data = r.data;
                         sendP[k].push_back(r.ctr);
                         for (const Vec3& v : r.pts) sendP[k].push_back(v);
                     }
@@ -1643,6 +1649,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
                         RemoteWall r;
                         r.rank = h.rank;
                         r.face = h.face;
+                        r.data = h.data;
                         r.ctr = moved(recvP[k][at]);
                         for (std::size_t j = 1; j < n; ++j) r.pts.push_back(moved(recvP[k][at + j]));
                         r.area = Vec3{0, 0, 0};
