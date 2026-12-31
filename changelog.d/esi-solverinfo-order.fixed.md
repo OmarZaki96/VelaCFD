@@ -1,0 +1,1 @@
+- `solverInfo` lists pattern-selected fields in OpenFOAM's hash-table order for ESI cases up to v2306, and sorted from v2312 (before, every v2412-style case was sorted, so v2106–v2306 column order differed).

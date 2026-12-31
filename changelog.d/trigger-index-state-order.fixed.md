@@ -1,0 +1,1 @@
+- `triggerIndex` in `uniform/functionObjects/functionObjectProperties` now sits where OpenFOAM puts it: after the entries of the objects that had written when the trigger was first set (an object writing every few steps could land on the wrong side), and after a restart where the file read had it.

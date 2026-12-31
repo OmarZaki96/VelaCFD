@@ -173,6 +173,10 @@ io::TokenList primitiveEntryText(const io::TokenList& t, const io::WriteOptions&
 // sub-dictionaries likewise.
 void spaceDictEntries(io::Dictionary& d, const io::WriteOptions& opts, bool top);
 void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts);
+// genericPatchField (v1912 and ESI): its entries token-spaced, when the
+// type is generic for the case's controlDict libraries.
+void spaceIfGeneric(io::PatchFieldData& pd, const std::string& cls, const std::vector<std::string>& libNames,
+                    const io::WriteOptions& opts);
 
 enum class LibraryPatchType { builtIn, library, generic, unknown };
 LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,

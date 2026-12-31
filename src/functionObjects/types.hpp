@@ -1856,6 +1856,7 @@ private:
         // maxDuration: the simulated time it started at (-1 until its first
         // check; kept in the state for a restart).
         double startTime = -1;
+        double keptStart = -1;  // (the state keeps the last start after a reset)
         std::vector<double> totalTime;
         std::vector<std::vector<double>> mean;                       // per field
         std::vector<std::vector<double>> windowTimes;                // per field (exact)
@@ -1870,7 +1871,8 @@ private:
     void resetCondition(Condition& c) const;
     std::string stateEntry() const override;
     std::string resultsEntry() const override;
-    bool stateAtConstruction() const override { return v2412_; }
+    // (its conditions make their dictionaries at construction, every version)
+    bool stateAtConstruction() const override { return true; }
     std::vector<Condition> conditions_;
     std::vector<std::pair<std::string, std::vector<double>>> means2412_;
     double wall0_ = 0;
@@ -2463,6 +2465,8 @@ public:
 
 private:
     std::string field_, result_, norm_, divisorField_;
+    bool namedResult_ = false;
+    std::string defaultResult(double t) const;
     double p_ = 2;
     std::unique_ptr<fv::Function1<scalar>> divisor_;
     std::unique_ptr<fv::volScalarField> s_;

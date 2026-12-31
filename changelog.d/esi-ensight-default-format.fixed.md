@@ -1,0 +1,1 @@
+- `ensightWrite` without `format` writes binary only from ESI v2312, as OpenFOAM does; v2306 cases follow the case's `writeFormat`.

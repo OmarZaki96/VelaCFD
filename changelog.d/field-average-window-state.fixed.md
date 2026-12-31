@@ -1,0 +1,1 @@
+- `fieldAverage` items with a window now keep `windowTimes` and `windowFieldNames` in `uniform/functionObjects/functionObjectProperties` in ESI cases from v2006 to v2212 too, as OpenFOAM does. Without them, OpenFOAM could not continue such a run from Vela's files. The lists are now written in OpenFOAM's form, `N ( a b )`, in every version.

@@ -1,0 +1,1 @@
+- Raw surface files (`surfaces` with `surfaceFormat raw`) take OpenFOAM's `# x y z  U_x U_y U_z` header from ESI v2106 (v2106 to v2212 cases wrote the older double-spaced one). `extractEulerianParticles` takes the patch-face rule of v2312 from v2312 (v2306 cases had it early) and runs decomposed from v2312.

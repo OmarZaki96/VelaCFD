@@ -877,7 +877,7 @@ namespace {
 // models of v2412 and v2606 that have a k field (LESModel::epsilon()).
 struct LesEpsilon {
     explicit LesEpsilon(const models::IncompressibleMomentumTransport& m) {
-        if (!io::v2412Dialect()) return;
+        if (!io::esiSince(2112)) return;  // (LESModel::epsilon and omega, since v2112)
         if (const auto* des = dynamic_cast<const models::KOmegaSSTDES*>(&m))
             Ce = static_cast<double>(des->epsilonCe());
         else if (dynamic_cast<const models::KEqn*>(&m) || dynamic_cast<const models::DynamicKEqn*>(&m))

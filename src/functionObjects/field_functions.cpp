@@ -660,11 +660,14 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
     // interpolationScheme (it warns and ignores the scheme). Without mesh
     // motion the setting changes nothing.
     fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
-    // v2412 includeOutOfBounds (default true): false leaves out the columns
-    // of probes no processor holds.
+    // includeOutOfBounds (v1912 and ESI, default true): false leaves out the
+    // columns of probes no processor holds. OpenFOAM 13/14 have no such
+    // keyword.
     includeOutOfBounds_ = dict.getOrDefault<bool>("includeOutOfBounds", true);
-    if (!includeOutOfBounds_ && !io::v2412Dialect())
-        io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300, as v1912");
+    if (!includeOutOfBounds_ && io::foundationDialect()) {
+        io::notices().ignored(dict, "includeOutOfBounds", "OpenFOAM 13/14 probes have no such keyword; points outside the mesh are written as -1e+300");
+        includeOutOfBounds_ = true;
+    }
     // Tutorials (v2412 TJunction) give probes a `name`, which OpenFOAM's
     // probes do not read either: the output directory is the function name.
     if (const io::Entry* e = dict.findEntry("name"); e && !patch) e->markUsed();
@@ -821,7 +824,8 @@ void Probes::writeEsiHeader(const std::string& f, std::ostream& os) {
         os << "\n";
     } else {
         os << "#" << padLeft("Probe", w - 1);
-        for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
+        for (std::size_t k = 0; k < n; ++k)
+            if (includeOutOfBounds_ || found_[k]) os << " " << padLeft(std::to_string(k), w);
         os << "\n#" << padLeft("Time", w - 1) << "\n";
     }
     os.flush();
@@ -978,6 +982,7 @@ void Probes::write() {
         }
         os << padLeft(fmtG(host_.time(), P), w);  // the time value, as OpenFOAM
         for (std::size_t k = 0; k < n; ++k) {
+            if (!includeOutOfBounds_ && !found_[k]) continue;
             if (s) {
                 os << " " << padLeft(fmtG(found_[k] ? vals[3 * k] : -vGreat, P), w);
             } else {
@@ -2396,21 +2401,22 @@ std::string FieldAverage::stateEntry() const {
              ";\n        totalTime       ";
         io::appendScalar(s, it.totalTime, prec);
         s += ";\n";
-        if (io::v2412Dialect() && it.window > 0) {
+        if (it.window > 0) {
             // The stored fields of an exact window (<name>:<field>:<iteration>,
-            // oldest first) and the time since each.
+            // oldest first) and the time since each, for any window (every
+            // ESI release; OpenFOAM's restart reads them), as a dictionary
+            // entry's list: "N ( a b )".
             const std::size_t n = it.windowTimes.size();
-            s += "        windowTimes     " + std::to_string(n) + "(";
+            s += "        windowTimes     " + std::to_string(n) + " (";
             for (std::size_t k = 0; k < n; ++k) {
-                if (k) s += ' ';
+                s += ' ';
                 io::appendScalar(s, it.windowTimes[k], prec);
             }
-            s += ");\n        windowFieldNames " + std::to_string(n) + "(";
-            for (std::size_t k = 0; k < n; ++k) {
-                if (k) s += ' ';
-                s += name_ + ":" + it.field + ":" + std::to_string(it.count - static_cast<long long>(n) + 1 + k);
-            }
-            s += ");\n";
+            s += " );\n        windowFieldNames " + std::to_string(n) + " (";
+            for (std::size_t k = 0; k < n; ++k)
+                s += " " + name_ + ":" + it.field + ":" +
+                     std::to_string(it.count - static_cast<long long>(n) + 1 + k);
+            s += " );\n";
         }
         s += "    }\n";
     }

@@ -4,6 +4,7 @@
 // limitFields, reference and momentum, as OpenFOAM v1912 (matched
 // black-box, see docs/function-objects.md).
 
+#include <typeinfo>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -20,6 +21,7 @@
 #include <map>
 #include <ostream>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <type_traits>
@@ -123,6 +125,19 @@ void LimitFields::execute() {
                          static_cast<scalar>(max_));
             clampScalars(x.boundary().size(), x.boundary().data(), lower_, static_cast<scalar>(min_), upper_,
                          static_cast<scalar>(max_));
+            // OpenFOAM's fixedValue holds its value in the patch field
+            // itself, so the clipped value stays (every version); VelaCFD's
+            // keeps it as refValue, which the next evaluation restored.
+            const std::vector<scalar> b = x.boundary().toHost();
+            for (label i = 0; i < x.nPatches(); ++i) {
+                fv::PatchField<scalar>& pf = x.patchField(i);
+                auto* m = dynamic_cast<fv::MixedPatchField<scalar>*>(&pf);
+                if (!m || typeid(*m) != typeid(fv::MixedPatchField<scalar>) ||
+                    m->kind() != fv::MixedPatchField<scalar>::Kind::fixedValue || pf.size() == 0)
+                    continue;
+                const auto b0 = static_cast<std::ptrdiff_t>(pf.boundaryStart());
+                m->refValue().assign(std::vector<scalar>(b.begin() + b0, b.begin() + b0 + pf.size()));
+            }
         } else if (const fv::volVectorField* v = vectorField(f)) {
             auto& x = const_cast<fv::volVectorField&>(*v);
             clampMagnitudes(x.internal().size(), x.internal().data(), lower_, static_cast<scalar>(min_), upper_,
@@ -139,11 +154,11 @@ void LimitFields::execute() {
 }
 
 void LimitFields::write() {
-    // -postProcess writes the limited fields back (a v1912 run writes them
-    // with the solver's fields); v2412 writes them at the function object's
-    // own write times too, over the solver's (unlimited) fields of a write
-    // time.
-    if (!host_.postProcessing() && !(io::v2412Dialect() && !io::foundationDialect())) return;
+    // -postProcess writes the limited fields back; a run (v1912 and every
+    // ESI release) writes them at the function object's own write times
+    // too, over the solver's (unlimited) fields of a write time. OpenFOAM
+    // 13/14 write them with the solver's fields only.
+    if (!host_.postProcessing() && io::foundationDialect()) return;
     for (const std::string& f : fields_) {
         if (const fv::volScalarField* s = scalarField(f))
             writeField(solvers::toFieldData(*s, readStartField(f)));
@@ -406,15 +421,21 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     // (Written since v2112: v2006-v2106 announce them as v1912 does.)
     writeMomentum_ = dict.getOrDefault<bool>("writeMomentum", false) && io::esiSince(2112);
     const bool writeVelocity = dict.getOrDefault<bool>("writeVelocity", false);
-    if (io::v2412Dialect()) {
-        dict.getOrDefault<std::string>("U", "U");
-        dict.getOrDefault<std::string>("p", "p");
-        dict.getOrDefault<std::string>("rho", "rho");
+    // U, p and rho (v1912 and every ESI release): VelaCFD takes the
+    // solver's own fields.
+    if (!io::foundationDialect()) {
+        for (const char* key : {"U", "p", "rho"}) {
+            if (dict.getOrDefault<std::string>(key, key) != key)
+                io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/" + key,
+                                      "momentum uses the solver's own " + std::string(key));
+        }
+    }
+    if (io::esiSince(2112)) {
         // The momentum field's name (scopedName) follows useNamePrefix.
         dict.getOrDefault<bool>("useNamePrefix", false);
         if (cylindrical_ && (writeMomentum_ || writeVelocity))
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/writeMomentum",
-                                  "momentum: the angularMomentum/angularVelocity fields of v2412 are not written");
+                                  "momentum: the angularMomentum/angularVelocity fields of v2112 and later are not written");
     }
     const MeshGeometry g = computeGeometry(host.polyMesh());
     volumes_ = g.cellVolumes;
@@ -587,6 +608,7 @@ namespace vela::functionObjects {
 Norm::Norm(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
     norm_ = dict.get<std::string>("norm");
+    namedResult_ = dict.found("result");
     result_ = dict.getOrDefault<std::string>("result", "norm(" + field_ + ")");
     if (norm_ == "Lp") {
         p_ = dict.get<double>("p");
@@ -599,6 +621,33 @@ Norm::Norm(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
         throw std::runtime_error(dict.path() + "/norm: unknown norm " + norm_ +
                                  " (L1, L2, Lp, max, composite, divisorField)");
     }
+    if (!namedResult_) result_ = defaultResult(0);
+}
+
+// OpenFOAM's norm sets no result name, so the field keeps the name of its
+// expression, numbers in the stream's default form; composite's divisor is
+// its value when first executed (every release, from v2206).
+std::string Norm::defaultResult(double t) const {
+    auto g = [](double x) {
+        std::ostringstream o;
+        o << x;
+        return o.str();
+    };
+    std::string d;
+    if (norm_ == "L1") {
+        d = "sumMag(" + field_ + ")";
+    } else if (norm_ == "L2") {
+        d = "mag(" + field_ + ")";
+    } else if (norm_ == "Lp") {
+        d = "pow(pow(mag(" + field_ + ")," + g(p_) + ")," + g(1.0 / p_) + ")";
+    } else if (norm_ == "max") {
+        d = "max(mag(" + field_ + "))";
+    } else if (norm_ == "composite") {
+        d = g(static_cast<double>(divisor_->value(static_cast<scalar>(t))));
+    } else {
+        d = divisorField_;
+    }
+    return "(" + field_ + "|stabilise(" + d + ",1e-15))";
 }
 
 namespace {
@@ -630,6 +679,9 @@ void Norm::execute() {
     for (const auto& p : ctx.patches())
         if (p.type == "empty")
             for (label i = 0; i < p.size; ++i) active[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + i)] = 0;
+    // (OpenFOAM's store takes the expression's name the first time and
+    // keeps it: composite's name has the divisor of the first execution.)
+    if (!namedResult_ && norm_ == "composite" && !s_ && !v_) result_ = defaultResult(host_.time());
     std::vector<scalar> divC, divB;  // divisorField values
     if (norm_ == "divisorField") {
         const fv::volScalarField* d = scalarField(divisorField_);
@@ -1641,8 +1693,8 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
         if (!t.isWord()) continue;
         if (t.text == "DEShybrid" && scheme_.empty()) {
             // The DEShybrid factor sigma, reduced to each cell's minimum
-            // over its faces (v2412; v1912 gives 1 - that minimum, as for
-            // every blended scheme).
+            // over its faces (from v2206; v1912 gives 1 - that minimum, as
+            // for every blended scheme).
             const fv::DivScheme ds = host.schemes().div(div.findEntry(term) ? term : "default");
             if (ds.interp.kind != fv::Interp::DEShybrid || !ds.interp.des)
                 throw std::runtime_error(div.path() + ": could not read the DEShybrid scheme of " + term);
@@ -1676,10 +1728,11 @@ void BlendingFactor::execute() {
         const scalar* fv = ff.values().data();
         scalar* out = result_->internal().data();
         const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
-        // v1912 writes 1 - the minimum for every blended scheme, DEShybrid too.
-        // v1912 reduces over the internal faces only (v2412 over all).
-        const bool oneMinus = !io::v2412Dialect();
-        const label nUsed = oneMinus ? ctx.mesh().nPolyInternalFaces() : m.nFaces;
+        // v1912 (and ESI before v2206) writes 1 - the minimum for every
+        // blended scheme, DEShybrid too. fvc::cellReduce takes the internal
+        // faces only before v2412, all faces from v2412.
+        const bool oneMinus = !io::esiSince(2206);
+        const label nUsed = io::esiSince(2412) ? m.nFaces : ctx.mesh().nPolyInternalFaces();
         parallel_for(
             ctx.nCells(), VELA_LAMBDA(label c) {
                 scalar r = great;
@@ -2375,7 +2428,7 @@ void SetFlow::execute() {
         const label nif = host_.polyMesh().nInternalFaces();
         if (mode_ == Mode::rotation) {
             f = fv::fvc::flux(U).values().toHost();
-        } else if (mode_ == Mode::vortex2D && io::v2412Dialect()) {
+        } else if (mode_ == Mode::vortex2D && io::esiSince(2106)) {
             // v2412: the field at the face centres, relative to origin on
             // the internal faces only (as vortex3D); R is not applied.
             for (std::size_t k = 0; k < f.size(); ++k) {
@@ -2989,8 +3042,8 @@ namespace vela::functionObjects {
 
 Curle::Curle(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     patchIds_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
-    if (io::v2412Dialect()) {
-        // OpenFOAM v2412 Curle::read.
+    if (io::v2412Dialect() || io::esiSince(2006)) {
+        // OpenFOAM v2412 Curle::read (the observer form from v2006).
         v2412_ = true;
         std::sort(patchIds_.begin(), patchIds_.end());
         patchIds_.erase(std::unique(patchIds_.begin(), patchIds_.end()), patchIds_.end());

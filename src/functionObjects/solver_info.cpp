@@ -99,9 +99,9 @@ double SolverInfo::storedDigits(double x) const {
     return std::strtod(buf, nullptr);
 }
 
-// v1912 and OpenFOAM 13 write the table row at the write times; v2412
-// writes it at every execution.
-bool SolverInfo::rowsAtExecute() const { return io::v2412Dialect() && !io::foundationDialect(); }
+// OpenFOAM v1912 and every ESI release write the table row at every
+// execution; OpenFOAM 13 at the write times.
+bool SolverInfo::rowsAtExecute() const { return !io::foundationDialect(); }
 
 void SolverInfo::write() {
     if (!rowsAtExecute()) writeRow();
@@ -171,8 +171,8 @@ void SolverInfo::writeRow() {
         // (OpenFOAM's solverFieldSelection against the solver performance
         // dictionary).
         // v1912 iterates the selection as a hash set (128 buckets, filled in
-        // the listed order, each entry's matches in sorted order); v2412
-        // sorts it.
+        // the listed order, each entry's matches in sorted order); ESI sorts
+        // it from v2312 (fieldSelection::selectionNames).
         std::vector<std::string> selected;
         for (const auto& name : userFields_) {
             if (!isPattern(name)) {
@@ -183,7 +183,7 @@ void SolverInfo::writeRow() {
             for (const auto& kv : perf)
                 if (std::regex_match(kv.first, re)) selected.push_back(kv.first);
         }
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2312)) {
             std::sort(selected.begin(), selected.end());
             selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
         } else {

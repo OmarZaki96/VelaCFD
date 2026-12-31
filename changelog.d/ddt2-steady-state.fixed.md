@@ -1,0 +1,1 @@
+- `ddt2` in a steady run (`steadyState` default ddt scheme) now does nothing apart from OpenFOAM's warning, as OpenFOAM does in every version. Before, Vela wrote zero `magSqr(ddt(...))` fields.

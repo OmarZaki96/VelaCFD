@@ -604,6 +604,7 @@ int runRemoveFaces(const std::vector<std::string>& argv) {
                     for (int k = 0; k < nc; ++k) pi.push_back(cellValues[static_cast<std::size_t>(c * nc + k)]);
                 }
                 writtenForm(pd, pi, nc, op.size, true, wo, path + ": patch " + op.name, kTool, name);
+                spaceIfGeneric(pd, f.className, {}, wo);
                 // New patch face -> old patch faces.
                 std::vector<std::vector<label> > from;
                 bool identity = np.size == op.size;

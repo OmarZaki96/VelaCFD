@@ -1,0 +1,1 @@
+- Mesh utilities that write fields back: `fixedProfile` with a constant profile takes its value from the profile, and `inletOutletTotalTemperature` writes `psi` (thermo:psi by default) and no inletValue, as OpenFOAM v1912 and every ESI release do on reading and writing.

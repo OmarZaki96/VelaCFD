@@ -126,8 +126,8 @@ private:
 void writeSetFile(const fs::path& dir, const std::string& location, const char* cls, const std::string& name,
                   const std::vector<label>& labels, io::WriteOptions o) {
     // OpenFOAM writes set labels as text in binary cases too (v2412's
-    // header still says binary).
-    const io::WriteOptions headerOpts = io::v2412Dialect() ? o : [&] {
+    // header says binary from v2006).
+    const io::WriteOptions headerOpts = io::esiSince(2006) ? o : [&] {
         io::WriteOptions a = o;
         a.binary = false;
         return a;

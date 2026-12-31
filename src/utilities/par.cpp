@@ -5198,7 +5198,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                  " with controlDict libs whose patch field types are not known");
                         // (genericPointPatchField, v2412: every entry as
                         // primitiveEntry writes it, the value where it stands.)
-                        if (esi24 && kind == FieldKind::point && how == LibraryPatchType::generic) {
+                        if (!io::foundationDialect() && !hooks && kind == FieldKind::point && how == LibraryPatchType::generic) {
                             io::PatchFieldData& gp = f.patches[q];
                             for (const io::Entry* ce : gp.dict.entries()) {
                                 if (ce->isDict() || ce->keyword() == "type") continue;
@@ -5243,9 +5243,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     if (!io::foundationDialect()) {
                         evaluateFixedFluxPressure(f, original, mesh, procs, opts, procGeometry);
                     }
-                    // genericPatchField (v2412) writes its other entries as
-                    // primitiveEntry does: every token separated by a space.
-                    if (esi24)
+                    // genericPatchField (v1912 and every ESI release) writes its
+                    // other entries as primitiveEntry does: every token
+                    // separated by a space.
+                    if (!io::foundationDialect() && !hooks)
                         for (io::PatchFieldData& pd : f.patches)
                             if (libraryPatchType(cls, pd.type, libNames) == LibraryPatchType::generic)
                                 spaceGenericEntries(pd, opts);
@@ -5396,8 +5397,35 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                      : nc == 3 ? "vector"
                                                      : nc == 6 ? "symmTensor"
                                                                : "tensor";
-                                    out.setText("value",
-                                                dictFieldText(pp.size > 0 ? v : std::vector<double>{}, nc, lt, opts));
+                                    // ESI maps a value it read (its dictionary constructor
+                                    // keeps `value`; the decomposition mapper is direct);
+                                    // OpenFOAM 13/14 evaluate again on mapping.
+                                    std::vector<double> val;
+                                    if (pp.size > 0 && !io::foundationDialect() &&
+                                        src.dict.findEntry("value", false, false)) {
+                                        auto localPoints = [](const PolyMesh& m, const Patch& pa) {
+                                            std::vector<label> lp;
+                                            std::map<label, label> seen;
+                                            for (label fi = pa.start; fi < pa.start + pa.size; ++fi)
+                                                for (label k = 0; k < m.faceSize(fi); ++k) {
+                                                    const label pv = m.face(fi)[k];
+                                                    if (seen.emplace(pv, static_cast<label>(lp.size())).second)
+                                                        lp.push_back(pv);
+                                                }
+                                            return std::pair{lp, seen};
+                                        };
+                                        const auto oPts = localPoints(mesh, mesh.patches[orig]);
+                                        const std::vector<double> all = io::readPatchEntry(
+                                            src.dict, "value", nc, static_cast<label>(oPts.first.size()));
+                                        for (label pv : localPoints(pm.mesh, pp).first) {
+                                            const auto i = static_cast<std::size_t>(oPts.second.at(pm.pointAddr[pv]));
+                                            for (int k = 0; k < nc; ++k)
+                                                val.push_back(all[i * static_cast<std::size_t>(nc) + k]);
+                                        }
+                                    } else if (pp.size > 0) {
+                                        val = v;
+                                    }
+                                    out.setText("value", dictFieldText(val, nc, lt, opts));
                                     if (io::foundationDialect())
                                         writeFunction1Of13(src.dict, "uniformValue", nc, out, opts, tool, where);
                                     else
@@ -5508,7 +5536,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                     std::vector<std::string> keys;
                                     for (const io::Entry* e : pd.dict.entries())
                                         if (e->isStream() && !e->stream().empty() && e->keyword() != "value" &&
-                                            ((!generic && e->stream()[0].isWord("uniform")) ||
+                                            ((!generic && e->stream().size() >= 2 && e->stream()[0].isWord("uniform")) ||
                                              e->stream()[0].isWord("nonuniform")))
                                             keys.push_back(e->keyword());
                                     for (const std::string& k : keys) {
@@ -6246,8 +6274,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             of13UserTimeLog(a.caseDir, nProcs);
         }
         const io::ControlDict control = io::readControlDict(a.caseDir);
-        const std::vector<std::string> libNames =
-            esi24r ? controlDictLibNames(root, a.caseDir) : std::vector<std::string>();
+        const std::vector<std::string> libNames = !io::foundationDialect() && !hooks
+                                                      ? controlDictLibNames(root, a.caseDir)
+                                                      : std::vector<std::string>();
         if (esi24r) {
             // (The case's Time, then one per processor, each reading the
             // controlDict: Time::readDict's reports.)
@@ -7463,9 +7492,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
                 for (std::size_t q = 0; q < nPatches; ++q) {
                     // uniformFixedValue's constant uniformValue (a PatchFunction1
-                    // ConstantField) read on a patch without faces is Zero (v1912;
-                    // v2412 keeps it).
-                    if (!esi24r && firstSize[q] == 0 && pds[q].type == "uniformFixedValue")
+                    // ConstantField) read on a patch without faces is Zero (v1912
+                    // to v2106; read whatever the size from v2112).
+                    if ((io::foundationDialect() || hooks || !io::esiSince(2112)) && firstSize[q] == 0 &&
+                        pds[q].type == "uniformFixedValue")
                         if (const io::Entry* e = pds[q].dict.findEntry("uniformValue", false, false);
                             e && e->isStream() && !e->stream().empty() && e->stream()[0].isWord("constant")) {
                             io::TokenList z = e->stream();
@@ -7480,7 +7510,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         setFieldEntry(pds[q].dict, le[q][e].key, lv[q][e], le[q][e].nc, le[q][e].type, opts, esi24r);
                     // (v2412 genericPatchField: entries as primitiveEntry
                     // writes them; point ones the value too, where it stands.)
-                    if (esi24r && !pds[q].type.empty() &&
+                    if (!io::foundationDialect() && !hooks && !pds[q].type.empty() &&
                         libraryPatchType(cls, pds[q].type, libNames) == LibraryPatchType::generic) {
                         if (kind == FieldKind::point) {
                             std::vector<std::string> keys;
@@ -7497,7 +7527,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             spaceGenericEntries(pds[q], opts);
                         }
                     }
-                    if (esi24r)
+                    if (!io::foundationDialect() && !hooks && io::esiSince(2106))
                         rewriteTableFunction1s2412(pds[q].dict, opts, tool,
                                                    (tdir / name).string() + ": patch " + pds[q].name);
                     if (f13)
@@ -7522,8 +7552,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (kind == FieldKind::point && pds[q].dict.findEntry("value", false, false) &&
                         pds[q].dict.entries().back()->keyword() != "value")
                         pds[q].valueInPlace = true;
-                    // (genericFvPatchField::write puts the value last.)
-                    if (esi24r && kind != FieldKind::point && pds[q].hasValue && !pds[q].value.empty() &&
+                    // (genericFvPatchField::write puts the value last; from
+                    // v2012 at least.)
+                    if (!io::foundationDialect() && !hooks && io::esiSince(2012) && kind != FieldKind::point && pds[q].hasValue && !pds[q].value.empty() &&
                         pds[q].dict.findEntry("value", false, false) && !pds[q].dict.entries().empty() &&
                         pds[q].dict.entries().back()->keyword() != "value" &&
                         !(!pds[q].type.empty() &&

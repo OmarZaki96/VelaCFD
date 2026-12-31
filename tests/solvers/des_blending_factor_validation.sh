@@ -20,7 +20,9 @@
 # linear solver converged to 1e-14. Two references:
 #  - OpenFOAM v1912, run live (CI's OpenFOAM);
 #  - OpenFOAM v2412, stored in tests/solvers/data/desBlendingFactor2412
-#    (17 digits; MAKE_REFERENCE=1 with v2412 sourced rewrites it).
+#    (17 digits; MAKE_REFERENCE=1 with v2412 sourced rewrites it);
+#  - OpenFOAM v2306 (blendingFactor(U) only), stored in
+#    tests/solvers/data/desBlendingFactor2306 (MAKE_REFERENCE=2306).
 # U, p, nuTilda, nut and blendingFactor(U) must agree within 1e-8 of their
 # largest reference value. Must-fail control: the v2412 case run with the
 # v1912 banner (1 - minimum) must FAIL against the v2412 reference.
@@ -37,6 +39,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/desBlendingFactor2412"
+REF2306="$HERE/data/desBlendingFactor2306"
 FIELDS="$HERE/compare_fields.py"
 TOL=1e-8
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -163,6 +166,20 @@ PY
 FIELDS_LIST="U p nuTilda nut blendingFactor(U)"
 TIMES="0.002 0.004 0.006"
 
+if [ "${MAKE_REFERENCE:-}" = 2306 ]; then
+    command -v pimpleFoam >/dev/null || { echo "OpenFOAM v2306 is not sourced"; exit 1; }
+    makeCase "$WORK/ref" v2306 openfoam
+    (cd "$WORK/ref" && pimpleFoam > log.pimpleFoam 2>&1) || { tail -30 "$WORK/ref/log.pimpleFoam"; exit 1; }
+    rm -rf "${REF2306:?}"
+    mkdir -p "${REF2306}"
+    for t in $TIMES; do
+        mkdir -p "${REF2306}/$t"
+        gzip -9n -c "$WORK/ref/$t/blendingFactor(U)" > "${REF2306}/$t/blendingFactor(U).gz"
+    done
+    cp "$WORK/ref/postProcessing/blend/0/blendingFactor.dat" "${REF2306}/blendingFactor.dat"
+    echo "reference written to ${REF2306}"
+    exit 0
+fi
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     command -v pimpleFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     makeCase "$WORK/ref" v2412 openfoam
@@ -236,4 +253,16 @@ if compare v1912 "$WORK/ref2412"; then
     echo "FAIL: the must-fail control (v1912 form against v2412) passed"
     exit 1
 fi
+# OpenFOAM v2306, stored (blendingFactor(U) and the counts only): the
+# minimum (from v2206) over the internal faces only (fvc::cellReduce takes
+# the boundary faces from v2412).
+mkdir -p "$WORK/ref2306"
+cp "${REF2306}/blendingFactor.dat" "$WORK/ref2306/"
+for t in $TIMES; do
+    mkdir -p "$WORK/ref2306/$t"
+    gunzip -c "${REF2306}/$t/blendingFactor(U).gz" > "$WORK/ref2306/$t/blendingFactor(U)"
+done
+vela v2306 v2306
+echo "== v2306: minimum over the internal faces (must PASS)"
+FIELDS_LIST="blendingFactor(U)" compare v2306 "$WORK/ref2306" || { echo "FAIL: desBlendingFactor (v2306)"; exit 1; }
 echo "PASS: desBlendingFactor (and its must-fail control failed as it should)"

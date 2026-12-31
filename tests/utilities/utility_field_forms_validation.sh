@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of the field files that mesh utilities write back
+# (renumberMesh here; transformPoints, subsetMesh, setFields and the others
+# share the code):
+#   - mixed is evaluated again on reading (mixedFvPatchField's dictionary
+#     constructor, every version): f*refValue + (1 - f)*internal without a
+#     refGradient, whatever the file's value (Vela kept the value);
+#   - v2412 atmBoundaryLayerInlet* conditions are only constructed (their
+#     profile evaluated) when the controlDict loads atmosphericModels;
+#     otherwise they are generic and written as read;
+#   - turbulentDFSEMInlet in its v2412 form from v2106;
+#   - a generic patch field writes its entries token by token, spaced
+#     ("( 1 0 0 )"), in v1912 and every ESI release;
+#   - partialSlip writes its refValue (zero unless given) (w);
+#   - fixedProfile is evaluated on reading (v); inletOutletTotalTemperature
+#     writes psi and no inletValue (T).
+# Case: pitzDaily, renumberMesh -overwrite. Against live OpenFOAM v1912 and
+# stored OpenFOAM v2106/v2412 output (data/utilityFieldForms/<rel>.<f>.gz).
+# Must-fail controls: Vela's field against the field as read (it must have
+# been evaluated), and the v2412 k against the profile Vela writes with
+# atmosphericModels loaded.
+#
+# Usage: utility_field_forms_validation.sh <build-dir> [work-dir]
+# MAKE_REFERENCE=<rel> (under that OpenFOAM release) stores its files.
+set -eo pipefail
+trap 'echo "utility_field_forms_validation.sh: failed at line $LINENO" >&2' ERR
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: utility_field_forms_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+DATA="$HERE/data/utilityFieldForms"
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/incompressible/simpleFoam/pitzDaily" ]; then TUT=$d/incompressible/simpleFoam/pitzDaily; break; fi
+done
+[ -n "$TUT" ] || { echo "the simpleFoam pitzDaily tutorial was not found"; exit 1; }
+
+setUp() {  # dir release [libs]
+    rm -rf "${1:?}"
+    mkdir -p "$1"
+    cp -r "$TUT/system" "$TUT/constant" "$1/"
+    chmod -R u+w "$1"
+    rm -rf "$1/constant/polyMesh"
+    python3 - "$1" "$2" "${3:-}" <<'PY'
+import os, re, sys
+case, rel, libs = sys.argv[1], sys.argv[2], sys.argv[3]
+banner = ('/*--------------------------------*- C++ -*----------------------------------*\\\n'
+          '| =========                 |                                                 |\n'
+          '| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |\n'
+          '|  \\\\    /   O peration     | Version:  %s                                  |\n'
+          '\\*---------------------------------------------------------------------------*/\n'
+          % (rel if rel == '1912' else 'v' + rel))
+p = case + '/system/controlDict'
+s = re.sub(r'/\*.*?\*/\n', '', open(p).read(), count=1, flags=re.S)
+if libs:
+    s = re.sub(r'(\napplication[^\n]*\n)', r'\1libs (%s);\n' % libs, s, count=1)
+open(p, 'w').write(banner + s)
+os.makedirs(case + '/0')
+def field(name, cls, dims, internal, inlet, outlet, walls):
+    open(case + '/0/' + name, 'w').write(
+        banner + 'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       %s;\n'
+        '    object      %s;\n}\ndimensions %s;\ninternalField %s;\nboundaryField\n{\n'
+        '    inlet { %s }\n    outlet { %s }\n    upperWall { %s }\n    lowerWall { %s }\n'
+        '    frontAndBack { type empty; }\n}\n' % (cls, name, dims, internal, inlet, outlet, walls, walls))
+field('f1', 'volScalarField', '[0 0 0 0 0 0 0]', 'uniform 0.5', 'type fixedValue; value uniform 1;',
+      'type mixed; refValue uniform 1; refGradient uniform 0; valueFraction uniform 0.5; value uniform 1;',
+      'type zeroGradient;')
+field('k', 'volScalarField', '[0 2 -2 0 0 0 0]', 'uniform 0.1',
+          'type atmBoundaryLayerInletK; flowDir (1 0 0); zDir (0 1 0); Uref 10; Zref 0.02; z0 uniform 0.001; '
+      'zGround uniform -0.03; d uniform 0; kappa 0.41; Cmu 0.09; value uniform 0.1;',
+      'type zeroGradient;', 'type zeroGradient;')
+# partialSlip writes refValue (zero unless given) before valueFraction.
+field('w', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (1 0 0)', 'type fixedValue; value uniform (1 0 0);',
+      'type zeroGradient;', 'type partialSlip; valueFraction uniform 0.5;')
+# fixedProfile is evaluated on reading (constant profile); inletOutletTotalTemperature
+# writes psi (thermo:psi by default) and no inletValue.
+field('v', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (1 0 0)',
+      'type fixedProfile; profile constant (2 0 0); direction (0 1 0); origin 0; value uniform (0 0 0);',
+      'type zeroGradient;', 'type noSlip;')
+field('T', 'volScalarField', '[0 0 0 1 0 0 0]', 'uniform 300', 'type fixedValue; value uniform 300;',
+      'type inletOutletTotalTemperature; gamma 1.4; T0 uniform 305; inletValue uniform 300; value uniform 300;',
+      'type zeroGradient;')
+if rel != '1912':
+    field('U', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (10 0 0)',
+          'type turbulentDFSEMInlet; delta 0.05; nCellPerEddy 1; U uniform (10 0 0); R uniform (1 0 0 1 0 1); '
+          'L uniform 0.01; value uniform (10 0 0);', 'type zeroGradient;', 'type noSlip;')
+PY
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { tail -n 20 "$1/log.blockMesh"; echo "blockMesh failed"; exit 1; }
+}
+
+same() {  # a b(.gz or not): 0 when the token streams (comments left out) match
+    python3 - "$1" "$2" <<'PY'
+import gzip, re, sys
+def read(p):
+    return (gzip.open(p).read().decode() if p.endswith('.gz') else open(p).read())
+def toks(s):
+    s = re.sub(r'/\*.*?\*/', '', s, flags=re.S)
+    s = re.sub(r'//[^\n]*', '', s)
+    return s[s.find('boundaryField'):].split()
+sys.exit(0 if toks(read(sys.argv[1])) == toks(read(sys.argv[2])) else 1)
+PY
+}
+
+if [ -n "${MAKE_REFERENCE:-}" ]; then
+    c="$WORK/ref$MAKE_REFERENCE"
+    setUp "$c" "$MAKE_REFERENCE"
+    (cd "$c" && renumberMesh -overwrite > log.renumberMesh 2>&1) || { tail -n 20 "$c/log.renumberMesh"; echo "OpenFOAM failed"; exit 1; }
+    grep -q "Version: *v\?$MAKE_REFERENCE" "$c/log.renumberMesh" || { echo "not OpenFOAM v$MAKE_REFERENCE"; exit 1; }
+    mkdir -p "$DATA"
+    for f in f1 k U w v T; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.$f.gz"; done
+    echo "stored $DATA/$MAKE_REFERENCE.{f1,k,U,w,v,T}.gz"
+    exit 0
+fi
+
+fail=0
+check() {  # message status(0 = same) want(pass|fail)
+    if [ "$2" = 0 ]; then
+        [ "$3" = pass ] && echo "PASS $1" || { echo "FAIL must-fail control: $1"; fail=1; }
+    else
+        [ "$3" = pass ] && { echo "FAIL $1"; fail=1; } || echo "PASS must-fail control: $1"
+    fi
+}
+
+# v1912: live OpenFOAM.
+if command -v renumberMesh > /dev/null 2>&1; then
+    setUp "$WORK/of1912" 1912
+    cp -r "$WORK/of1912" "$WORK/ve1912"
+    (cd "$WORK/of1912" && renumberMesh -overwrite > log.renumberMesh 2>&1) ||
+        { tail -n 20 "$WORK/of1912/log.renumberMesh"; echo "FAIL OpenFOAM v1912 renumberMesh"; exit 1; }
+    (cd "$WORK/ve1912" && "$BUILD/vela" renumberMesh -overwrite > log.renumberMesh 2>&1) ||
+        { tail -n 20 "$WORK/ve1912/log.renumberMesh"; echo "FAIL Vela renumberMesh v1912"; exit 1; }
+    s=0; same "$WORK/ve1912/0/f1" "$WORK/of1912/0/f1" || s=$?
+    check "v1912 mixed f1 = OpenFOAM v1912" "$s" pass
+    s=0; same "$WORK/ve1912/0/k" "$WORK/of1912/0/k" || s=$?
+    check "v1912 generic k (entries token-spaced) = OpenFOAM v1912" "$s" pass
+    for f in w v T; do
+        s=0; same "$WORK/ve1912/0/$f" "$WORK/of1912/0/$f" || s=$?
+        check "v1912 $f = OpenFOAM v1912" "$s" pass
+    done
+    setUp "$WORK/in1912" 1912
+    s=0; same "$WORK/ve1912/0/f1" "$WORK/in1912/0/f1" || s=$?
+    check "v1912 f1 differs from the field as read" "$s" fail
+else
+    echo "FAIL OpenFOAM v1912 (renumberMesh) not found"; exit 1
+fi
+
+# v2106 and v2412: stored OpenFOAM output; atm without and with
+# atmosphericModels.
+for r in 2106 2412; do
+    setUp "$WORK/ve$r" $r
+    (cd "$WORK/ve$r" && "$BUILD/vela" renumberMesh -overwrite > log.renumberMesh 2>&1) ||
+        { tail -n 20 "$WORK/ve$r/log.renumberMesh"; echo "FAIL Vela renumberMesh v$r"; fail=1; continue; }
+    for f in f1 k U w v T; do
+        s=0; same "$WORK/ve$r/0/$f" "$DATA/$r.$f.gz" || s=$?
+        check "v$r $f = OpenFOAM v$r" "$s" pass
+    done
+done
+setUp "$WORK/ve2412atm" 2412 atmosphericModels
+(cd "$WORK/ve2412atm" && "$BUILD/vela" renumberMesh -overwrite > log.renumberMesh 2>&1) ||
+    { tail -n 20 "$WORK/ve2412atm/log.renumberMesh"; echo "FAIL Vela renumberMesh v2412 with atmosphericModels"; exit 1; }
+s=0; same "$WORK/ve2412atm/0/k" "$DATA/2412.k.gz" || s=$?
+check "v2412 k with atmosphericModels (profile) differs from OpenFOAM's generic k" "$s" fail
+
+[ $fail = 0 ] && echo "== utility field forms validation: PASS" || { echo "== utility field forms validation: FAIL"; exit 1; }

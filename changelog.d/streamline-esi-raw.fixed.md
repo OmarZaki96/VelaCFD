@@ -1,0 +1,1 @@
+- streamLine: from ESI v2206, raw output is OpenFOAM's coordSetWriter layout (one `<field>_track0.raw` per field holding every track, with its two-line header, and no "Writing data" log lines); Vela wrote v1912's `track0_<fields>.xy` files for every ESI release. A sample at the same position as the previous one is dropped from v2212 (was from v2412).

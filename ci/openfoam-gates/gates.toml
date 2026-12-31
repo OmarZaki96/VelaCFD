@@ -201,7 +201,7 @@ name = "pyrolysisParallel"
 title = "Decomposed fireFoam pyrolysis regions (reactingOneDim and thermo panels coupled to the gas across processors, the moving PMMA panel, the film-covered panel) against OpenFOAM on 6 and 2 processes"
 shard = "solvers-2"
 script = "tests/combustion/pyrolysis_validation.sh"
-env = { VELA_CASES = "^(oppositeBurningPanelsPar|oppositeBurningPanelsThermoPar|flameSpreadWaterSuppressionPanelPar)$" }
+env = { VELA_CASES = "^(oppositeBurningPanelsPar|oppositeBurningPanelsThermoPar|simplePMMApanelPar|flameSpreadWaterSuppressionPanelPar)$" }
 estimate = 30
 
 [[gate]]
@@ -4345,14 +4345,21 @@ estimate = 3
 
 [[gate]]
 name = "esiReleaseFunctions"
-title = "Function-object rules of ESI releases v2006-v2406 dated to the release that changed them (momentum field, forces layout, combined raw sets, sets interpolationScheme) against stored OpenFOAM v2012, v2106 and v2212 output, with must-fail banners"
+title = "Function-object rules of ESI releases v2006-v2406 dated to the release that changed them (momentum field, forces layout, combined raw sets, sets interpolationScheme, setFlow vortex2D, surface headers, ensight state file, raw streamlines) against stored OpenFOAM v2012, v2106 and v2212 output, with must-fail banners"
 shard = "heat-b"
 script = "tests/functionObjects/esi_release_functions_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "esiReleaseYPlus"
+title = "yPlus with nutkWallFunction walls: the viscous-sublayer branch from ESI v2112 (pisoFoam RAS cavity) against stored OpenFOAM v2106 and v2212 fields, with must-fail cross checks; LES epsilon and omega in turbulenceFields from v2112 (kEqn cavity, stored v2212 fields)"
+shard = "heat-b"
+script = "tests/functionObjects/esi_release_yplus_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "esiReleaseUtilities"
-title = "Utility rules of ESI releases v2006-v2406 dated to the release that changed them (topoSet hash and zone-set order, checkMesh -writeFields, foamToEnsight) against stored OpenFOAM v2006 and v2106 output, with must-fail banners"
+title = "Utility rules of ESI releases v2006-v2406 dated to the release that changed them (topoSet hash and zone-set order, binary set header, checkMesh -writeFields, foamToEnsight, setExprFields, setExprBoundaryFields) against stored OpenFOAM v2006, v2106 and v2212 output, with must-fail banners"
 shard = "heat-b"
 script = "tests/utilities/esi_release_utilities_validation.sh"
 estimate = 1
@@ -4363,3 +4370,15 @@ title = "surfaceFieldValue of fluxes (phi, alphaPhi0.water) and fields on a cycl
 shard = "solvers-2"
 script = "tests/functionObjects/coupled_patch_surface_value_validation.sh"
 estimate = 2
+name = "utilityFieldForms"
+title = "field files mesh utilities write back (renumberMesh): mixed evaluated again on reading (live v1912, stored v2412), v2412 atmBoundaryLayer inlets generic without atmosphericModels, with must-fail controls"
+shard = "heat-b"
+script = "tests/utilities/utility_field_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "esiReleaseDecomposeForms"
+title = "decomposePar/reconstructPar field files of ESI releases: Function1/fanCurve forms from v2106, mixed source from v2112, inletOutlet without a value from v2306, mappedField, point uniformFixedValue, reconstructed zero-size constant uniformValue (pitzDaily) against stored OpenFOAM v2106, v2212, v2306 and v2412 output, with must-fail cross checks"
+shard = "heat-b"
+script = "tests/utilities/esi_release_decompose_forms_validation.sh"
+estimate = 1

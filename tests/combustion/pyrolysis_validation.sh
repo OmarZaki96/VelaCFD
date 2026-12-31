@@ -817,6 +817,63 @@ PY
     fi
 fi
 
+# simplePMMApanelPar: simplePMMApanel (moveMesh true, qrHSource on) to
+# 1000 s, its panel and gas decomposed simple (2 1 1), run on 2 processes
+# by both codes: every processor's panel fields and moved points at 500
+# and 1000 s, and the log's pyrolysis lines, at 1e-9. Must-fail control: A
+# changed by 0.1%, decomposed.
+name=simplePMMApanelPar
+if [ -n "${VELA_CASES:-}" ] && [[ $name =~ $VELA_CASES ]]; then
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    newCase "$c" 1000 500
+    for d in system system/panelRegion; do
+        cat > "$c/$d/decomposeParDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n (2 1 1); delta 0.001; }
+EOF
+    done
+    (cd "$c" && decomposePar -force > log.decomposePar 2>&1 &&
+        decomposePar -region panelRegion -force > log.decomposePar.panelRegion 2>&1) ||
+        { echo "$name: decomposePar failed"; tail "$c"/log.decomposePar*; exit 1; }
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    perturbA "${v}_control" 1.001
+    (cd "$c" && $MPIRUN -np 2 fireFoam -parallel > log.fireFoam 2>&1) ||
+        { echo "$name: fireFoam -parallel failed"; tail "$c/log.fireFoam"; exit 1; }
+    comparePanelPar() {  # vela-case of-case
+        local rc=0 t p
+        for t in 500 1000; do
+            echo "  t = $t (both processors)"
+            # shellcheck disable=SC2086
+            NPROCS=2 parFields "$1" "$2" "$t" panelRegion 1e-9 $PMMA || rc=1
+            for p in 0 1; do
+                pointsDiff "$1/processor$p/$t/panelRegion/polyMesh/points" \
+                    "$2/processor$p/$t/panelRegion/polyMesh/points" 1e-9 || rc=1
+            done
+        done
+        python3 "$COMPARE_LOG" "$1/log.vela" "$2/log.fireFoam" 1e-9 || rc=1
+        return $rc
+    }
+    echo "== $name"
+    if $MPIRUN -np 2 "$BUILD/vela" -strict -parallel -case "$v" > "$v/log.vela" 2>&1; then
+        comparePanelPar "$v" "$c" || fail=1
+        if ! $MPIRUN -np 2 "$BUILD/vela" -strict -parallel -case "${v}_control" > "${v}_control/log.vela" 2>&1; then
+            echo "$name: control run failed"; fail=1
+        elif comparePanelPar "${v}_control" "$c" > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "$name: vela -parallel failed"; tail "$v/log.vela"; fail=1
+    fi
+fi
+
 # flameSpreadWaterSuppressionPanelPar: the film-covered panel above
 # decomposed in 2 along the panel's height (simple (1 1 2) for the gas, the
 # film and the panel), 50 steps: the film's wall data reach the panel's

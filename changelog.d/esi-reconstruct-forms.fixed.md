@@ -1,0 +1,1 @@
+- `vela reconstructPar` in ESI v2012 to v2406 cases: table Function1s are written in the `table;` + Coeffs form from v2106, and a library patch type writes its value where its own write() puts it (fanPressure after p0) instead of last, as OpenFOAM does from v2012. These were v2412-only before.

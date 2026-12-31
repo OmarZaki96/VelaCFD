@@ -10,11 +10,17 @@
 #    nearest sources, a cellZoneSet, a subtraction): sets and zones list
 #    their elements in hash order from v2006 (v1912: sorted); a set read
 #    back for the subtraction goes into a table of 128 before v2406.
+#  - topoSet in a binary case: the set files' header says binary from v2006
+#    (the labels are text in every release).
 #  - checkMesh -writeFields '(nonOrthoAngle cellVolume)': written from
 #    v2006 (v1912 has no -writeFields).
 #  - foamToEnsight: the v2412 converter from v2106, whose case file names
 #    the release ("Written by OpenFOAM v2106").
-# Each output is compared with stored OpenFOAM v2006 and v2106 output
+#  - setExprFields: from v2112 only the cells (and coupled patches) are
+#    set; before, the whole field, its patches too.
+#  - setExprBoundaryFields: expressions find fields in the time's files
+#    from v2106.
+# Each output is compared with stored OpenFOAM v2006, v2106 and v2212 output
 # (data/esiReleaseUtilities/<rel>.tar.gz), to 1e-9 of each file's largest
 # number. Must-fail controls: the case with a v1912 banner against v2006's
 # output, and with a v2012 banner against v2106's, must FAIL.
@@ -107,13 +113,32 @@ actions
 );
 EOF
     } > "$c/system/topoSetDict"
+    { header dictionary setExprFieldsDict; cat <<'EOF'
+expressions
+(
+    U { field U; condition "pos().x() < 0.1"; expression "vector(5, 0, 0)"; }
+    p { field p; expression "100*pos().y()"; }
+    T { field T; expression "300 + 100*pos().x()"; }
+);
+EOF
+    } > "$c/system/setExprFieldsDict"
+    { header dictionary setExprBoundaryFieldsDict
+      echo 'setU { field U; expressions ( { patch inlet; target value; expression #{ vector(10 + 100*pos().y(), 0, 0) #}; } ); }'
+      # (fields are found in the time's files from v2106)
+      if [ "$2" -ge 2106 ]; then
+          echo 'setP { field p; expressions ( { patch inlet; target value; expression #{ 1 + 2*mag(U) #}; } ); }'
+      fi
+    } > "$c/system/setExprBoundaryFieldsDict"
     { header dictionary transportProperties; echo 'transportModel Newtonian; nu 1e-5;'; } > "$c/constant/transportProperties"
     field "$c" U volVectorField '[0 1 -1 0 0 0 0]' '(0 0 0)' '(10 0 0)'
     field "$c" p volScalarField '[0 2 -2 0 0 0 0]' 0 0
+    # (a calculated outlet: setExprFields sets it before v2112 only)
+    field "$c" T volScalarField '[0 0 0 1 0 0 0]' 300 300
+    sed -i 's/outlet { type zeroGradient; }/outlet { type calculated; value uniform 300; }/' "$c/0/T"
 }
 
 # steps <dir> <vela|of>: blockMesh, then each utility in a copy of the case
-UTILS="topo check ens"
+UTILS="topo topob check ens sef sebf"
 steps() {
     local c=$1 how=$2 u
     run1() { if [ "$how" = of ]; then "$@"; else OMP_NUM_THREADS=1 "$BUILD/vela" "$@"; fi; }
@@ -122,15 +147,22 @@ steps() {
         rm -rf "$c.$u"; cp -r "$c" "$c.$u"
         case $u in
             topo) (cd "$c.$u" && run1 topoSet > log.topoSet 2>&1) ;;
+            topob) (cd "$c.$u" && sed -i 's/writeFormat ascii;/writeFormat binary;/' system/controlDict &&
+                run1 topoSet > log.topoSet 2>&1) ;;
             check) (cd "$c.$u" && run1 checkMesh -writeFields '(nonOrthoAngle cellVolume)' > log.checkMesh 2>&1) ;;
             ens) (cd "$c.$u" && run1 foamToEnsight > log.foamToEnsight 2>&1) ;;
+            sef) (cd "$c.$u" && run1 setExprFields > log.setExprFields 2>&1) ;;
+            sebf) (cd "$c.$u" && run1 setExprBoundaryFields > log.setExprBoundaryFields 2>&1) ;;
         esac || echo "$u stopped" >> "$c/stopped"
     done
 }
 
 # keep <dir> <out>: the compared output of each utility
 keep() {
-    rm -rf "$2"; mkdir -p "$2/topo" "$2/check" "$2/ens"
+    rm -rf "$2"; mkdir -p "$2/topo" "$2/check" "$2/ens" "$2/sef" "$2/sebf"
+    mkdir -p "$2/topob"
+    if [ -f "$1.topob/constant/polyMesh/sets/c0" ]; then cp "$1.topob/constant/polyMesh/sets/c0" "$2/topob/"; fi
+    for u in sef sebf; do for f in U p T; do if [ -f "$1.$u/0/$f" ]; then cp "$1.$u/0/$f" "$2/$u/"; fi; done; done
     if [ -d "$1.topo/constant/polyMesh/sets" ]; then cp -r "$1.topo/constant/polyMesh/sets" "$2/topo/"; fi
     if [ -f "$1.topo/constant/polyMesh/cellZones" ]; then cp "$1.topo/constant/polyMesh/cellZones" "$2/topo/"; fi
     for f in nonOrthoAngle cellVolume; do if [ -f "$1.check/0/$f" ]; then cp "$1.check/0/$f" "$2/check/"; fi; done
@@ -160,7 +192,13 @@ check() {
     steps "$c" vela || { tail -n 20 "$c"/log.*; echo "FAIL Vela blockMesh ($1)"; fail=1; return; }
     rm -rf "$ref"; mkdir -p "$ref"; tar -C "$ref" -xzf "$DATA/$3.tar.gz"
     keep "$c" "$c/keep"
-    if python3 "$COMPARE" "$c/keep" "$ref" "$TOL" > "$c/compare.log" 2>&1; then
+    # (The tree compare skips the FoamFile header: the binary set's format
+    # line is compared as text.)
+    local hdr=1
+    : > "$c/compare.log"
+    [ "$(grep -m1 ' format ' "$ref/topob/c0" 2>/dev/null)" = "$(grep -m1 ' format ' "$c/keep/topob/c0" 2>/dev/null)" ] ||
+        { echo "  binary set header differs" >> "$c/compare.log"; hdr=0; }
+    if [ $hdr = 1 ] && python3 "$COMPARE" "$c/keep" "$ref" "$TOL" >> "$c/compare.log" 2>&1; then
         if [ "$4" = pass ]; then echo "PASS $1 = OpenFOAM v$3"; else
             cat "$c/compare.log"; echo "FAIL must-fail control $1 matched OpenFOAM v$3"; fail=1; fi
     else
@@ -172,8 +210,10 @@ check() {
 
 check v2006 2006 2006 pass
 check v2106 2106 2106 pass
+check v2212 2212 2212 pass
 check control2006 1912 2006 fail
 check control2106 2012 2106 fail
+check control2212 2106 2212 fail
 
 [ "$fail" = 0 ] && echo "== ESI release utility rules validation: PASS" ||
     { echo "== ESI release utility rules validation: FAIL"; exit 1; }

@@ -1,0 +1,1 @@
+- `surfaceFormat boundaryData` files carry OpenFOAM's FoamFile header from ESI v2006 (v2006 to v2212 cases wrote the data only, as v1912 does).

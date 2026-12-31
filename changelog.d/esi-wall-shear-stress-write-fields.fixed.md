@@ -1,0 +1,1 @@
+- `wallShearStress` reads `writeFields` only in ESI cases from v2306, the release that brought it. Before that, and in v1912 and OpenFOAM 13/14 cases, the field is written whatever the entry says, as OpenFOAM does.

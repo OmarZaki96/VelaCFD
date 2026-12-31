@@ -20,6 +20,8 @@
 # depend on VelaCFD's PDRblockMesh.
 # Every written field, the cell and face sets, system/PDRMeshDict and
 # panelList must equal OpenFOAM's text below the FoamFile header.
+# The same case with a v2106 banner must give the same output (OpenFOAM
+# v2106 and v2306 do: PDRsetFields has had these forms since ESI v2012).
 # Must-fail control: the same case without the v2412 banner (v1912 forms).
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -35,11 +37,11 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/PDRsetFields2412"
 [ -x "$BUILD/vela" ] || [ "${MAKE_REFERENCE:-}" = 1 ] || { echo "missing $BUILD/vela"; exit 1; }
 
-hdr() {  # <banner 0|1> <object>
-    [ "$1" = 1 ] && printf '/*---*\\\n| Version:  v2412 |\n\\*---*/\n'
+hdr() {  # <banner: 0 (none) or the release> <object>
+    [ "$1" != 0 ] && printf '/*---*\\\n| Version:  v%s |\n\\*---*/\n' "$1"
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object %s; }\n' "$2"
 }
-makeCase() {  # <dir> <banner 0|1>
+makeCase() {  # <dir> <banner 0 or release>
     local c=$1 b=$2
     rm -rf "${c:?}"
     mkdir -p "$c/system" "$c/constant" "$c/geometry/groups" "$c/0"
@@ -111,7 +113,7 @@ OUTS="system/PDRMeshDict panelList"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     of="$WORK/ref"
-    makeCase "$of" 1
+    makeCase "$of" 2412
     (cd "$of" && PDRblockMesh > log.PDRblockMesh 2>&1 && PDRsetFields > log.PDRsetFields 2>&1) ||
         { tail -20 "$of"/log.*; exit 1; }
     grep -q "Version: *2412" "$of/log.PDRsetFields" || { echo "not OpenFOAM v2412"; exit 1; }
@@ -151,8 +153,14 @@ compare() {  # <dir>: prints mismatches, returns 1 on any
 
 fail=0
 echo "== PDRsetFields (v2412) with an outer region against the stored v2412 output"
-run "$WORK/v2412" 1
+run "$WORK/v2412" 2412
 if compare "$WORK/v2412"; then echo "  $(ls "$REF/0" | wc -l) fields, sets, PDRMeshDict and panelList identical"; else fail=1; fi
+
+# (OpenFOAM v2106 and v2306 write the same output as v2412 for this case:
+# PDRsetFields has had these forms since ESI v2012.)
+echo "== the same case with a v2106 banner against the stored v2412 output"
+run "$WORK/v2106" 2106
+if compare "$WORK/v2106"; then echo "  identical"; else fail=1; fi
 
 echo "== control: the same case in the v1912 dialect (must fail)"
 run "$WORK/v1912" 0
