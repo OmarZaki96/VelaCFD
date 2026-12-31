@@ -548,7 +548,7 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
             updatePrghJump();
             return;
         case Kind::uniformJump:
-            fillArray(jump_, nFaces_, static_cast<scalar>(std::max(table_->value(ctx_.registry().time()), minJump_)));
+            fillArray(jump_, nFaces_, static_cast<scalar>(std::max(static_cast<double>(table_->value(ctx_.registry().time())), static_cast<double>(minJump_))));
             updateNeighbourJump();
             return;
         case Kind::fan: {
