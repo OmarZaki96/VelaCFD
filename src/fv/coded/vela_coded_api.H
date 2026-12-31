@@ -834,6 +834,15 @@ void checkSizes(const Field<A>& a, const Field<B>& b, const char* op) {
                                  " and " + std::to_string(b.size()));
 }
 
+// Whether X is a Field or derived from one (a volField's cell values): the
+// field-and-value operators below must not take one as the value, so that
+// volField * scalarField is the field product, as in OpenFOAM.
+template <class T>
+std::true_type isFieldTest(const Field<T>*);
+std::false_type isFieldTest(...);
+template <class X>
+constexpr bool isFieldV = decltype(isFieldTest(static_cast<const X*>(nullptr)))::value;
+
 #define VELA_CODED_BINARY(OP)                                                             \
     template <class A, class B>                                                           \
     auto operator OP(const Field<A>& a, const Field<B>& b) {                              \
@@ -842,13 +851,15 @@ void checkSizes(const Field<A>& a, const Field<B>& b, const char* op) {
         for (label i = 0; i < a.size(); ++i) r[i] = a[i] OP b[i];                         \
         return r;                                                                         \
     }                                                                                     \
-    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>())> \
+    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>()), \
+              class = std::enable_if_t<!isFieldV<B>>>                                     \
     auto operator OP(const Field<A>& a, const B& b) {                                     \
         Field<decltype(a[0] OP b)> r(a.size());                                           \
         for (label i = 0; i < a.size(); ++i) r[i] = a[i] OP b;                            \
         return r;                                                                         \
     }                                                                                     \
-    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>())> \
+    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>()), \
+              class = std::enable_if_t<!isFieldV<A>>>                                     \
     auto operator OP(const A& a, const Field<B>& b) {                                     \
         Field<decltype(a OP b[0])> r(b.size());                                           \
         for (label i = 0; i < b.size(); ++i) r[i] = a OP b[i];                            \

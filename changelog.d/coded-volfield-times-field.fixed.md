@@ -1,0 +1,1 @@
+- Coded code that multiplies (or adds, subtracts, divides) a vol field by a plain field, such as `alpha*mesh().V()` in the OpenFOAM 13 aeratedStirredTankMRF `gasHoldup` function, now compiles and gives the cell-by-cell result, as in OpenFOAM.
