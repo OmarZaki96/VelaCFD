@@ -692,7 +692,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         if (io::foundationDialect()) {
             const io::Entry* fs = d.findEntry("fields", false, false, false);
             const io::Entry* os = d.findEntry("objects", false, false, false);
-            if (fs && os && fs->isStream() && os->isStream() && io::toString(fs->stream()) == io::toString(os->stream()))
+            // (The call sets only the lists the function's text names, so
+            // one of fields/objects can be missing.)
+            const io::Entry* list = fs ? fs : os;
+            if (list && list->isStream() &&
+                (!fs || !os || (os->isStream() && io::toString(fs->stream()) == io::toString(os->stream()))))
                 for (const char* k : {"field", "fields", "objects"})
                     if (const io::Entry* e = d.findEntry(k, false, false, false)) e->markUsed();
         }
