@@ -1374,9 +1374,9 @@ void BuoyantPimpleSolver::step() {
     // loop, before prePredictor's rhoEqn: rho's is the thermo's density.
     prevIterStored_ = io::foundationCompressibleForms();
     if (prevIterStored_) storePrevIterRho();
-    // (v2412 and v2606 buoyantPimpleFoam skip it with SIMPLErho.)
+    // (buoyantPimpleFoam skips it with SIMPLErho from v2112.)
     const bool skipRhoEqn =
-        foundationSimpleRho() || (io::v2412Dialect() && !reacting_ && d.getOrDefault<bool>("SIMPLErho", false));
+        foundationSimpleRho() || (io::esiSince(2112) && !reacting_ && d.getOrDefault<bool>("SIMPLErho", false));
     if (!skipRhoEqn) solveContinuity();  // rhoEqn.H
     OuterLoop loop(*this, d, nOuter, !moving && !topoStep);
     while (loop.next()) {

@@ -982,8 +982,10 @@ void externalWallKernel(label n, label start, const FvMeshView m, int mode, cons
                         scalar Qflux, const scalar* q, const scalar* h, scalar Ta, scalar solidRes, scalar emissivity,
                         scalar sigma, const scalar* qrB, scalar qrRelaxation, scalar* qrPrevious, scalar relaxation,
                         scalar* refValue, scalar* refGrad, scalar* valueFraction) {
-    const bool esi2412 = io::v2412Dialect();
-    const scalar hSmall = esi2412 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
+    // externalWallHeatFluxTemperature rules by the release that changed them
+    // (fv::externalWallFace).
+    const int esi = io::esiSince(2406) ? 2406 : io::esiSince(2212) ? 2212 : io::esiSince(2006) ? 2006 : 0;
+    const scalar hSmall = esi >= 2006 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -994,7 +996,7 @@ void externalWallKernel(label n, label start, const FvMeshView m, int mode, cons
                 qrPrevious[k] = qr;
             }
             const fv::ExternalWallFace c =
-                fv::externalWallFace(esi2412, mode, TB[b], kappaB[b], kappaB[b] * m.deltaCoeffs[f], Qflux,
+                fv::externalWallFace(esi, mode, TB[b], kappaB[b], kappaB[b] * m.deltaCoeffs[f], Qflux,
                                      q ? q[k] : scalar(0), h ? h[k] : scalar(0), Ta, solidRes, emissivity, sigma, qr,
                                      relaxation, refValue[k], valueFraction[k], hSmall);
             valueFraction[k] = c.valueFraction;
@@ -2738,10 +2740,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.options->setDensity(r.rho.get(), nullptr, r.thermo, r.schemes.get());
         const io::Dictionary* algo = r.cs->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE");
         if (algo) r.nNonOrthCorr = algo->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-        // v2412 chtMultiRegionFoam (solveSolid.H) reads the solid's
-        // nNonOrthogonalCorrectors but solves its energy once; v1912 and the
-        // steady solver loop over them.
-        if (transient_ && !solidFoam_ && io::v2412Dialect()) r.nNonOrthCorr = 0;
+        // chtMultiRegionFoam (solveSolid.H) from v2112 reads the solid's
+        // nNonOrthogonalCorrectors but solves its energy once; v1912 to v2106
+        // and the steady solver loop over them.
+        if (transient_ && !solidFoam_ && io::esiSince(2112)) r.nNonOrthCorr = 0;
         if (solidFoam_) {
             // v2412 solidFoam: PIMPLE solves the energy nCorrectors times per
             // outer corrector (no non-orthogonal loop).
@@ -3056,11 +3058,17 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     if (r.solid && r.thermo->settings().anisotropic)
                         io::refuse("coupledTemperature", where + "useImplicit true with an anisotropic solid");
                 }
-                // v2412: the layers' conductance 1/(sum + SMALL), in series with
-                // the neighbour's (v1912: in place of it).
-                c.layersInSeries = io::v2412Dialect();
+                // turbulentTemperatureRadCoupledMixed from v2206: the layers'
+                // conductance 1/(sum + SMALL), in series with the neighbour's
+                // (v1912 to v2106: in place of it; v2112: in each side's own
+                // kappa, as the baffle condition below).
+                c.layersInSeries = io::esiSince(2206);
                 c.layerR = static_cast<scalar>(resistance);
-                if (io::v2412Dialect() && pf.type() == "compressible::turbulentTemperatureCoupledBaffleMixed") {
+                const bool baffleType = pf.type() == "compressible::turbulentTemperatureCoupledBaffleMixed";
+                // turbulentTemperatureCoupledBaffleMixed from v2112 (and the
+                // radiative one in v2112 only): each side's layers lower its
+                // own kappa*deltaCoeffs.
+                if (io::esiSince(2112) && (baffleType || !io::esiSince(2206))) {
                     // Linked to the neighbour side's layers once every region
                     // is set up (linkBaffleLayers).
                     c.baffleLayers = true;
@@ -4233,9 +4241,9 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, labe
         const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
         for (label k = 0; k < p.size; ++k) area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
         area = parallel::sum(area);
-        // v2412: Q is a Function1 of time (written as "constant 5");
+        // From v2006 Q is a Function1 of time (written as "constant 5");
         // v1912 reads a number.
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2006)) {
             w.Qfn = fv::Function1<scalar>::New("Q", pd);
             w.area = area;
         } else {
@@ -5540,11 +5548,11 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             scalar* S = E.source().data();
             parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * dv[c]; });
         }
-        // v2412/v2606 chtMultiRegionFoam relaxes the solid's equation before
+        // chtMultiRegionFoam from v2112 relaxes the solid's equation before
         // it marks the final outer iteration (solveSolid.H), so the solid
-        // takes "h", never "hFinal". v1912 marks it first, and solidFoam's
-        // PIMPLE loop marks it itself.
-        const bool relaxFinal = r.finalIter && !(io::v2412Dialect() && !io::foundationDialect() && !solidFoam_);
+        // takes "h", never "hFinal". v1912 to v2106 mark it first, and
+        // solidFoam's PIMPLE loop marks it itself.
+        const bool relaxFinal = r.finalIter && !(io::esiSince(2112) && !solidFoam_);
         const auto relaxOf = [&](const std::string& n) {
             return finalPass ? fv::relaxFactor(r.cs->fvSolution(), "equations", n, relaxFinal)
                              : fv::relaxFactorAsNamed(r.cs->fvSolution(), "equations", n);

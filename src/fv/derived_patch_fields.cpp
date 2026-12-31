@@ -1269,7 +1269,7 @@ void qrRelaxKernel(label n, label bstart, const scalar* qrB, scalar r, scalar* q
 
 // Each face's mixed coefficients (fv::externalWallFace: v1912 or v2412
 // form), from the current wall temperatures Tb.
-void externalWallKernel(const FvMeshView m, label n, label start, label bstart, bool esi2412, int mode,
+void externalWallKernel(const FvMeshView m, label n, label start, label bstart, int esi, int mode,
                         const scalar* kappaEff, const scalar* Tb, scalar Qflux, const scalar* q, const scalar* h,
                         scalar Ta, scalar solidRes, scalar emissivity, scalar sigma, const scalar* qr,
                         scalar relaxation, scalar hSmall, scalar* refValue, scalar* refGrad, scalar* vf) {
@@ -1277,7 +1277,7 @@ void externalWallKernel(const FvMeshView m, label n, label start, label bstart, 
         n, VELA_LAMBDA(label i) {
             const scalar kap = kappaEff[bstart + i];
             const ExternalWallFace c =
-                externalWallFace(esi2412, mode, Tb[bstart + i], kap, kap * m.deltaCoeffs[start + i], Qflux,
+                externalWallFace(esi, mode, Tb[bstart + i], kap, kap * m.deltaCoeffs[start + i], Qflux,
                                  q ? q[i] : scalar(0), h ? h[i] : scalar(0), Ta, solidRes, emissivity, sigma,
                                  qr ? qr[i] : scalar(0), relaxation, refValue[i], vf[i], hSmall);
             refValue[i] = c.refValue;
@@ -1373,8 +1373,8 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         area_ = parallel::sum(area);
     } else if (mode == "flux") {
         mode_ = 1;
-        // v2412 writes the PatchFunction1s q and h as "constant 10".
-        if (io::v2412Dialect()) {
+        // q and h are PatchFunction1s from v2006 (written as "constant 10").
+        if (io::esiSince(2006)) {
             const std::vector<double> q = io::readPatchFunction1Constant(d, "q", 1, static_cast<std::size_t>(size_));
             toDevice(q_, std::vector<scalar>(q.begin(), q.end()), size_);
         } else if (foundation_) {
@@ -1418,7 +1418,7 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
             } else {
                 io::refuse(t, where + "h of type " + ht);
             }
-        } else if (io::v2412Dialect()) {
+        } else if (io::esiSince(2006)) {
             const std::vector<double> h = io::readPatchFunction1Constant(d, "h", 1, static_cast<std::size_t>(size_));
             toDevice(h_, std::vector<scalar>(h.begin(), h.end()), size_);
         } else if (foundation_ && !io::foundation14Case()) {
@@ -1501,13 +1501,15 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
     }
     const Array<scalar> ke = fn();
     const scalar time = static_cast<scalar>(reg.time());
-    const bool esi2412 = io::v2412Dialect();
+    // externalWallHeatFluxTemperature rules by the release that changed them
+    // (fv::externalWallFace).
+    const int esi = io::esiSince(2406) ? 2406 : io::esiSince(2212) ? 2212 : io::esiSince(2006) ? 2006 : 0;
     // Stefan-Boltzmann from the fundamental constants, as OpenFOAM derives it.
     const double pi = 3.14159265358979323846, kB = 1.38065e-23, hP = 6.62607e-34, c0 = 2.99792e+08;
     const double hr = hP / (2 * pi);
     const auto sigma = static_cast<scalar>(pi * pi * (kB * kB * kB * kB) / (60 * (hr * hr * hr) * (c0 * c0)));
-    // OpenFOAM v2412 adds VSMALL to h (v1912 does not).
-    const scalar hSmall = esi2412 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
+    // OpenFOAM adds VSMALL to h from v2006 (v1912 does not).
+    const scalar hSmall = esi >= 2006 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
     if (!args.boundary)
         throw std::logic_error("externalWallHeatFluxTemperature: updateCoeffs without the field values");
     const scalar* qr = nullptr;
@@ -1533,7 +1535,7 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
                                      solidRes_, refValue().data(), refGrad().data(), valueFraction().data());
         return;
     }
-    externalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, esi2412, mode_, ke.data(),
+    externalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, esi, mode_, ke.data(),
                        static_cast<const scalar*>(args.boundary), mode_ == 0 ? Q_->value(time) / area_ : scalar(0),
                        mode_ == 1 ? q_.data() : nullptr, mode_ == 2 ? h_.data() : nullptr,
                        mode_ == 2 ? Ta_->value(time) : scalar(0), solidRes_, emissivity_, sigma, qr, relaxation_,
