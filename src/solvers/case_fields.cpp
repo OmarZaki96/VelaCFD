@@ -228,11 +228,15 @@ void writeV2412ExternalWall(io::PatchFieldData& pd, const fv::MixedPatchField<sc
     for (const char* k : {"Q", "q", "h", "Ta"}) {
         const io::Entry* e = in.findEntry(k, false, false, false);
         if (!e) continue;
+        if (!e->isStream()) {  // a dictionary form (coded, table file, ...)
+            copy(k);
+            continue;
+        }
         const io::TokenList& t = e->stream();
         const bool patchFunction = k[0] == 'q' || k[0] == 'h';
-        if (e->isStream() && t.size() == 1 && t[0].isNumber())
+        if (t.size() == 1 && t[0].isNumber())
             out.setText(k, "constant " + t[0].toString());
-        else if (e->isStream() && patchFunction && t.size() == 2 && t[0].isWord("uniform") && t[1].isNumber())
+        else if (patchFunction && t.size() == 2 && t[0].isWord("uniform") && t[1].isNumber())
             out.setText(k, "constant " + t[1].toString());
         else
             copy(k);
