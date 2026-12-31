@@ -35,6 +35,7 @@
 #include "vela/thermo/fluid_thermo.hpp"
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/foam_hash.hpp"
+#include "../utilities/mesh_quality.hpp"
 #include "zone_sub_mesh.hpp"
 
 namespace vela::functionObjects {
@@ -562,35 +563,43 @@ ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string&
 // ============================================================== point location
 
 std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) {
-    // The cell holding each point: every face plane of the cell has the point
-    // on its inner side or on the plane (cells are taken as convex). A point
-    // on a face shared by two cells goes to the lower cell index, as in
-    // OpenFOAM v1912.
+    // The cell holding each point, as OpenFOAM's findCell with the cell-tet
+    // test (v1912/v2412 polyMesh::findCell CELL_TETS, OpenFOAM 13/14
+    // meshSearch with pointInCellShapes::tets): the cell is split into tets
+    // (cell centre, the face's base point, a face edge) and a tet holds the
+    // point unless it is more than SMALL (1e-15) outside one of its planes.
+    // So a warped cell holds what its tets hold, and a point 3e-13 m past a
+    // face is already in the next cell. A point on a face shared by two
+    // cells goes to the lower cell index.
     const PolyMesh& mesh = host.polyMesh();
     // PolyMesh numbering (the FvMesh puts coupled faces among its internal
     // faces).
     const MeshGeometry geo = computeGeometry(mesh);
-    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
-    // OpenFOAM 13/14 test each tet of the cell with a distance tolerance of
-    // small (1e-15) on the unit normal, so a point 3e-13 m past a face is
-    // already in the next cell; older releases are matched with 1e-12.
-    const scalar relTol = io::foundationDialect() ? scalar(1e-15) : scalar(1e-12);
-    std::vector<char> outside(static_cast<std::size_t>(nCells));
+    const label nCells = mesh.nCells;
+    const std::vector<std::vector<label>> cellFaces = utilities::quality::cellFaces(mesh);
+    const std::vector<label> basePts = utilities::quality::faceBasePoints(mesh, geo);
+    std::vector<Vec3> lo(static_cast<std::size_t>(nCells), Vec3{kBig, kBig, kBig});
+    std::vector<Vec3> hi(static_cast<std::size_t>(nCells), Vec3{-kBig, -kBig, -kBig});
+    for (label c = 0; c < nCells; ++c) {
+        Vec3& l = lo[static_cast<std::size_t>(c)];
+        Vec3& h = hi[static_cast<std::size_t>(c)];
+        for (label f : cellFaces[static_cast<std::size_t>(c)])
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                const Vec3& q = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                l = Vec3{std::min(l.x, q.x), std::min(l.y, q.y), std::min(l.z, q.z)};
+                h = Vec3{std::max(h.x, q.x), std::max(h.y, q.y), std::max(h.z, q.z)};
+            }
+    }
     std::vector<label> cells(points.size(), -1);
     for (std::size_t k = 0; k < points.size(); ++k) {
         const Vec3 x = points[k];
-        std::fill(outside.begin(), outside.end(), 0);
-        for (label f = 0; f < nFaces; ++f) {
-            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
-            const scalar tol = relTol * mag(Sf);
-            const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
-            if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
-            if (f < nInt && -d > tol) {
-                outside[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
-            }
-        }
         for (label c = 0; c < nCells; ++c) {
-            if (!outside[static_cast<std::size_t>(c)]) {
+            const Vec3& l = lo[static_cast<std::size_t>(c)];
+            const Vec3& h = hi[static_cast<std::size_t>(c)];
+            const scalar e = scalar(1e-9) * std::max({h.x - l.x, h.y - l.y, h.z - l.z});
+            if (x.x < l.x - e || x.y < l.y - e || x.z < l.z - e || x.x > h.x + e || x.y > h.y + e || x.z > h.z + e)
+                continue;
+            if (utilities::quality::pointInCellTets(mesh, geo, cellFaces, basePts, c, x)) {
                 cells[k] = c;
                 break;
             }
