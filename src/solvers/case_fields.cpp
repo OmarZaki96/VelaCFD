@@ -821,8 +821,9 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
         // v1912 has no cyclicPeriodicAMI face-field type: its patches take
         // cyclicAMI (as the volume fields).
         pd.type = p.type == "cyclicPeriodicAMI" ? "cyclicAMI" : isConstraint(p.type) ? p.type : "calculated";
-        // (v1912 writes an empty patch's face field value too: "nonuniform 0()".)
-        pd.hasValue = p.type != "empty" || (!io::foundationDialect() && io::esiVersion() < 2412);
+        // (v1912 to v2312 write an empty patch's face field value too,
+        // "nonuniform 0()"; fvsPatchField::write drops it from v2406.)
+        pd.hasValue = p.type != "empty" || (!io::foundationDialect() && !io::esiSince(2406));
         pd.valueUniform = false;
         if (pd.hasValue && p.type != "empty") {
             const label pi = static_cast<label>(i);
