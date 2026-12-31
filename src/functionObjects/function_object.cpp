@@ -890,6 +890,7 @@ std::vector<std::string> availableTypes() {
                                   "adjustTimeStepToChemistry",
                                   "age (OpenFOAM 13)",
                                   "bXiProgress (OpenFOAM 13)",
+                                  "bXiQdot (OpenFOAM 14)",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "checkMesh (OpenFOAM 13)",
@@ -1091,6 +1092,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "multiply")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "bXiQdot") return std::make_unique<BXiQdot14>(host, name, dict);
     if (type == "heatFlux" && io::foundationDialect()) return std::make_unique<HeatFlux13>(host, name, dict);
     if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
         return std::make_unique<SpecieFlux13>(host, name, dict, type);

@@ -116,6 +116,7 @@ const std::map<std::string, std::string>& functionTable() {
         // combustion and control
         m["Qdot"] = object("Qdot", "libcombustionModels");
         m["bXiProgress"] = object("bXiProgress", "libfieldFunctionObjects", {}, {});
+        m["bXiQdot"] = "type bXiQdot;\n" + atWriteTime;  // OpenFOAM 14 (XiFluid module)
         m["adjustTimeStepToChemistry"] = object("adjustTimeStepToChemistry", "libchemistryModel", {}, {});
         m["removeObjects"] = object("removeObjects", "libutilityFunctionObjects", "objects (<objectNames>);\n", {});
         m["writeObjects"] = object("writeObjects", "libutilityFunctionObjects", "objects (<objectNames>);\n",
