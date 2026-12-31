@@ -389,6 +389,10 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
     // tables (its own run-time tables, listed with generic patch fields
     // disallowed): they are handled as library types (their written forms
     // decoded, or refused).
+    // OpenFOAM 13/14: uniformFixedValuePointPatchField is in libOpenFOAM
+    // (written as value = f(t), then its Function1).
+    if (io::foundationDialect() && cls.rfind("point", 0) == 0 && type == "uniformFixedValue")
+        return LibraryPatchType::library;
     if (!io::foundationDialect() && io::esiVersion() >= 2412) {
         static const std::set<std::string> vol2412 = {"acousticWaveTransmissive",
                                                       "electrostaticDeposition",

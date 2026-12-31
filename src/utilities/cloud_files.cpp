@@ -433,7 +433,8 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
     // v2412's binary cloud files: no blank line before the particles, and
     // IOFields as writeElements says.
     const bool esi = o.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
-    if (!(esi && cloudForm)) s += '\n';
+    // (OpenFOAM 13's IOPosition: no blank line either)
+    if (!(esi && cloudForm) && !(cloudForm && io::foundationDialect() && !o.binary)) s += '\n';
     if (f.kind == ListFile::Kind::compact && !o.binary) {
         const std::size_t n = f.size();
         s += std::to_string(n) + "\n(\n";
@@ -460,6 +461,16 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         std::string one;
         appendAscii(one, f, 0, false, o.precision);
         s += std::to_string(f.size()) + "{" + one + "}\n";
+    } else if (f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() <= 10) {
+        // (UList's ASCII form: up to 10 contiguous elements on one line,
+        // without the blank line and the newline the long form has)
+        if (!s.empty() && s.back() == '\n') s.pop_back();
+        s += std::to_string(f.size()) + "(";
+        for (std::size_t k = 0; k < f.size(); ++k) {
+            if (k) s += ' ';
+            appendAscii(s, f, k, false, o.precision);
+        }
+        s += ")";
     } else {
         writeElements(s, f, 0, elements(f), o.binary, cloudForm, o.precision, esi);
     }

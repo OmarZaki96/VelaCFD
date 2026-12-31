@@ -661,6 +661,36 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     return f;
 }
 
+// OpenFOAM 13 writes a Function1 (a sub-dictionary starting with its
+// type) with writeKeyword: the keyword padded, at any depth (a scale's
+// scale, xScale and value).
+static std::string padFunction1Keywords13(const std::string& text) {
+    std::string o;
+    o.reserve(text.size() + 64);
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t eol = text.find('\n', at);
+        if (eol == std::string::npos) eol = text.size();
+        const std::string line = text.substr(at, eol - at);
+        const std::size_t ind = line.find_first_not_of(' ');
+        bool pad = false;
+        if (ind != std::string::npos && ind >= 8 && line.find(' ', ind) == std::string::npos &&
+            line.find(';') == std::string::npos && eol < text.size()) {
+            const std::string open =
+                std::string(ind, ' ') + "{\n" + std::string(ind + 4, ' ') + "type ";
+            pad = text.compare(eol + 1, open.size(), open) == 0;
+        }
+        o += line;
+        if (pad) {
+            const std::size_t kl = line.size() - ind;
+            o.append(kl < 15 ? 16 - kl : 1, ' ');
+        }
+        if (eol < text.size()) o += '\n';
+        at = eol + 1;
+    }
+    return o;
+}
+
 void writeField(const std::string& path, const FieldData& f, const std::string& location, const WriteOptions& opts) {
     std::string s = fileHeader(f.className, location, f.name, opts);
     s += "dimensions      " + f.dimensions.toString() + ";\n\n";
@@ -689,6 +719,13 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         return;
     }
     s += "internalField   " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) + ";\n\n";
+    // OpenFOAM 13/14 write a field's fvFieldSources after boundaryField.
+    Dictionary sourcesAfter;
+    if (foundationDialect())
+        if (const Entry* e = rest.findEntry("sources", false, false); e && e->isDict()) {
+            sourcesAfter.set("sources", e->dict());
+            rest.remove("sources");
+        }
     if (!rest.empty()) {
         writeDictionary(s, rest, 0, opts);
         s += "\n";
@@ -720,32 +757,7 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 // OpenFOAM 13 writes a Function1 (a sub-dictionary starting
                 // with its type) with writeKeyword: the keyword padded, at
                 // any depth (a scale's scale, xScale and value).
-                if (foundationDialect()) {
-                    std::string o;
-                    o.reserve(text.size() + 64);
-                    std::size_t at = 0;
-                    while (at < text.size()) {
-                        std::size_t eol = text.find('\n', at);
-                        if (eol == std::string::npos) eol = text.size();
-                        const std::string line = text.substr(at, eol - at);
-                        const std::size_t ind = line.find_first_not_of(' ');
-                        bool pad = false;
-                        if (ind != std::string::npos && ind >= 8 && line.find(' ', ind) == std::string::npos &&
-                            line.find(';') == std::string::npos && eol < text.size()) {
-                            const std::string open =
-                                std::string(ind, ' ') + "{\n" + std::string(ind + 4, ' ') + "type ";
-                            pad = text.compare(eol + 1, open.size(), open) == 0;
-                        }
-                        o += line;
-                        if (pad) {
-                            const std::size_t kl = line.size() - ind;
-                            o.append(kl < 15 ? 16 - kl : 1, ' ');
-                        }
-                        if (eol < text.size()) o += '\n';
-                        at = eol + 1;
-                    }
-                    text = std::move(o);
-                }
+                if (foundationDialect()) text = padFunction1Keywords13(text);
                 if (p.valueAfterType && p.hasValue && !p.valueInPlace && !p.typeInPlace) {
                     const std::size_t eol = text.find('\n');
                     text.insert(eol == std::string::npos ? text.size() : eol + 1,
@@ -787,6 +799,12 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         writeDictionary(s, f.boundaryField, 4, opts);
     }
     s += "}\n";
+    if (!sourcesAfter.empty()) {
+        s += "\n";
+        std::string text;
+        writeDictionary(text, sourcesAfter, 0, opts);
+        s += padFunction1Keywords13(text);
+    }
     s += fileFooter();
     writeFileContents(path, s, opts.compress);
 }

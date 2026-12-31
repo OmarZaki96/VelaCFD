@@ -1,0 +1,3 @@
+- `vela decomposePar` decomposes OpenFOAM 13/14 Lagrangian clouds (`positions` and every cloud field, collision records included), which it refused before.
+- OpenFOAM v2412 `decomposePar`/`reconstructPar -allRegions` without `constant/regionProperties` warn and use the default region, as OpenFOAM v2412 does, instead of stopping.
+- OpenFOAM 13 `decomposePar` maps a non-constraint field type set on a non-conformal error patch with `patchType nonConformalError` (as OpenFOAM 13 writes a moving wall's error patches).

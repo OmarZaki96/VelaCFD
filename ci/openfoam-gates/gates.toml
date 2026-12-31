@@ -1141,6 +1141,13 @@ script = "tests/utilities/foundation_par_forms_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "developedSplitFiles"
+title = "decomposePar/reconstructPar on a developed moving-mesh state (moved points, point uniformFixedValue, OpenFOAM 13 sources and cloud collision records) against stored OpenFOAM v2412 and 13 output"
+shard = "utilities"
+script = "tests/utilities/developed_split_files_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParAllrun"
 title = "OpenFOAM 13 decomposed-Allrun utilities (processorCyclic, lone .orig fields, setFields -parallel, foamDictionary on a list file and -output) against stored OpenFOAM 13 output"
 shard = "utilities"

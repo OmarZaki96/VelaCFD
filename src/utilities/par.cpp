@@ -1035,6 +1035,30 @@ std::vector<std::string> regionPropertiesNames(const std::string& caseDir, const
 
 namespace {
 
+// OpenFOAM v2412 -allRegions with no constant/regionProperties: a warning,
+// then the default region alone.
+int runDefaultRegion2412(const std::vector<std::string>& argv, bool decompose) {
+    std::vector<std::string> args;
+    for (const std::string& x : argv)
+        if (x != "-allRegions") args.push_back(x);
+    std::ostringstream buf;
+    std::streambuf* old = std::cout.rdbuf(buf.rdbuf());
+    int rc = 0;
+    try {
+        rc = decompose ? runDecomposeParWith(args, nullptr) : runReconstructParWith(args, nullptr);
+    } catch (...) {
+        std::cout.rdbuf(old);
+        throw;
+    }
+    std::cout.rdbuf(old);
+    std::string out = buf.str();
+    const std::string ct = "Create time\n\n";
+    const std::size_t k = out.find(ct);
+    if (k != std::string::npos) out.insert(k + ct.size(), "Warning: No regionProperties, assume default region\n\n");
+    std::cout << out;
+    return rc;
+}
+
 // OpenFOAM v2412 decomposes the regions one after the other: the header
 // once ("Using all regions: (a b)"), each region's pass from "Decomposing
 // mesh <region>" on, then End.
@@ -1042,6 +1066,8 @@ int decomposeAllRegions2412(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     for (std::size_t i = 0; i + 1 < argv.size(); ++i)
         if (argv[i] == "-case") caseDir = argv[i + 1];
+    if (!fs::exists(fs::path(caseDir) / "constant" / "regionProperties"))
+        return runDefaultRegion2412(argv, true);
     const std::vector<std::string> names = regionPropertiesNames(caseDir, "decomposePar");
     std::string header, body;
     for (std::size_t r = 0; r < names.size(); ++r) {
@@ -1520,13 +1546,17 @@ void decomposeLagrangian14(const fs::path& dir, const std::vector<ProcMesh>& pro
 
 void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, const PolyMesh& mesh,
                         const std::vector<ProcMesh>& procs, const fs::path& root, const fs::path& rel,
-                        const io::WriteOptions& opts, const char* tool) {
+                        const io::WriteOptions& opts, const char* tool, bool of13 = false) {
     const auto asciiHeader = [&](const fs::path& f) {
         const std::string head = io::readFileContents(f.string()).substr(0, 4096);
         return !std::regex_search(head, std::regex(R"(format\s+binary)"));
     };
-    const fs::path coords = cloudDir / "coordinates";
+    // (OpenFOAM 13: the barycentric coordinates are the "positions" file,
+    // class IOPosition; lagrangianFieldDecomposer hands the particles out
+    // in the complete cloud's order.)
+    const fs::path coords = cloudDir / (of13 ? "positions" : "coordinates");
     if (!fs::exists(coords)) io::refuse(tool, cloudDir.string() + ": a cloud without coordinates (positions only)");
+    if (of13 && !asciiHeader(coords)) io::refuse(tool, "binary cloud files (" + coords.string() + ")");
     if (!asciiHeader(coords)) {
         decomposeBinaryCloud2412(cloudDir, cloud, mesh, procs, root, rel, opts, tool);
         return;
@@ -1606,9 +1636,24 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
         for (std::size_t i = 0; i < pm.faces.size(); ++i) firstFace.emplace(pm.faces[i].orig, static_cast<label>(i));
         std::vector<std::size_t> picked;
         std::string body;
-        for (std::size_t pc = 0; pc < pm.cellAddr.size(); ++pc) {
+        // The particles on this processor with their processor cell: by
+        // processor cell (v2412) or in file order (OpenFOAM 13).
+        std::vector<std::pair<std::size_t, std::size_t>> order;
+        if (of13) {
+            std::vector<long long> pcOf(static_cast<std::size_t>(mesh.nCells), -1);
+            for (std::size_t pc = 0; pc < pm.cellAddr.size(); ++pc)
+                pcOf[static_cast<std::size_t>(pm.cellAddr[pc])] = static_cast<long long>(pc);
+            for (std::size_t k = 0; k < n; ++k) {
+                const long long pc = pcOf[static_cast<std::size_t>(co[7 * k + 4])];
+                if (pc >= 0) order.emplace_back(static_cast<std::size_t>(pc), k);
+            }
+        } else {
+            for (std::size_t pc = 0; pc < pm.cellAddr.size(); ++pc)
+                for (std::size_t k : inCell[static_cast<std::size_t>(pm.cellAddr[pc])]) order.emplace_back(pc, k);
+        }
+        for (const auto& [pc, k] : order) {
             const label c = pm.cellAddr[pc];
-            for (std::size_t k : inCell[static_cast<std::size_t>(c)]) {
+            {
                 const label f = static_cast<label>(co[7 * k + 5]);
                 label tp = static_cast<label>(co[7 * k + 6]);
                 const auto it = firstFace.find(f);
@@ -1628,9 +1673,10 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
         if (picked.empty()) continue;
         const fs::path out = root / ("processor" + std::to_string(p)) / rel / "lagrangian" / cloud;
         fs::create_directories(out);
-        std::string s = io::fileHeader("Cloud<passiveParticle>", loc, "coordinates", opts);
+        const std::string cname = of13 ? "positions" : "coordinates";
+        std::string s = io::fileHeader(of13 ? "IOPosition" : "Cloud<passiveParticle>", loc, cname, opts);
         s += std::to_string(picked.size()) + "\n(\n" + body + ")\n" + io::fileFooter();
-        io::writeFileContents((out / "coordinates").string(), s, false);
+        io::writeFileContents((out / cname).string(), s, false);
         for (const CloudField& f : cloudFields) {
             std::vector<std::string> items;
             items.reserve(picked.size());
@@ -3299,6 +3345,8 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     for (std::size_t i = 0; i + 1 < argv.size(); ++i)
         if (argv[i] == "-case") caseDir = argv[i + 1];
+    if (!fs::exists(fs::path(caseDir) / "constant" / "regionProperties"))
+        return runDefaultRegion2412(argv, false);
     const std::vector<std::string> names = regionPropertiesNames(caseDir, "reconstructPar");
     std::string header, body;
     for (std::size_t r = 0; r < names.size(); ++r) {
@@ -4682,6 +4730,23 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                           : esi24 ? "Time = " + t + "\n"
                                   : "\nTime = " + t + "\n\n");
             const fs::path tdir = a.region.empty() ? root / t : root / t / rdir;
+            // A moving mesh's points at a later selected time: each processor
+            // gets its own points there (v2412 decomposePar -time writes
+            // processorN/<time>/polyMesh/points from the mesh at that time).
+            if ((esi24 || of13) && t != "constant" && t != pointsInstance && t != facesInstance &&
+                fs::exists(tdir / "polyMesh" / "points", ec) && !fs::exists(tdir / "polyMesh" / "faces", ec)) {
+                const std::vector<Vec3> moved = io::readPoints((tdir / "polyMesh" / "points").string());
+                if (moved.size() != mesh.points.size())
+                    throw std::runtime_error(t + "/polyMesh/points: wrong number of points");
+                for (int p = 0; p < nProcs; ++p) {
+                    const ProcMesh& pm = procs[p];
+                    std::vector<Vec3> pp(pm.pointAddr.size());
+                    for (std::size_t i = 0; i < pp.size(); ++i) pp[i] = moved[static_cast<std::size_t>(pm.pointAddr[i])];
+                    const fs::path mdir = root / ("processor" + std::to_string(p)) / t / rdir / "polyMesh";
+                    fs::create_directories(mdir, ec);
+                    io::writePoints(pp, mdir.string(), t + rsuf + "/polyMesh", opts);
+                }
+            }
             if (fs::is_directory(tdir / "lagrangian", ec)) {
                 // Clouds: the directories holding coordinates or positions.
                 std::vector<std::string> clouds;
@@ -4719,8 +4784,20 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     continue;
                 }
                 if (a.noFields) continue;
-                if (fs::is_directory(tdir / "lagrangian", ec))
-                    io::refuse(tool, "lagrangian fields in an OpenFOAM 13 case are not supported yet");
+                if (fs::is_directory(tdir / "lagrangian", ec)) {
+                    // (OpenFOAM 13 logs the clouds after the point fields, each
+                    // field class's names in hash order: left out here.)
+                    std::vector<std::string> clouds;
+                    for (const auto& e : fs::directory_iterator(tdir / "lagrangian", ec))
+                        if (e.is_directory() && fs::exists(e.path() / "positions", ec))
+                            clouds.push_back(e.path().filename().string());
+                    std::sort(clouds.begin(), clouds.end());
+                    for (const std::string& c : clouds) {
+                        std::cout << "Decomposing lagrangian fields for cloud " << c << "\n\n";
+                        decomposeCloud2412(tdir / "lagrangian" / c, c, mesh, procs, root,
+                                           a.region.empty() ? fs::path(t) : fs::path(t) / rdir, opts, tool, true);
+                    }
+                }
                 // (OpenFOAM 13 clouds are decomposed after the point
                 // fields, below.)
                 if (io::foundationVersion() >= 14 && fs::is_directory(tdir / "Lagrangian", ec))
@@ -5062,8 +5139,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         const bool mappedWall = orig >= 0 && isMappedWall(static_cast<std::size_t>(orig));
                         if (mappedWall && kind == FieldKind::surface)
                             io::refuse(tool, path + ": surface fields on non-conformal mapped walls");
+                        // (A non-constraint field type with patchType set to the
+                        // non-conformal patch's type, as OpenFOAM 13 writes for
+                        // the error patches of a moving wall: mapped as usual.)
+                        const auto patchTypeIs = [&](const io::PatchFieldData& x, const std::string& want) {
+                            const io::Entry* e = x.dict.findEntry("patchType", false, false);
+                            return e && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == want;
+                        };
                         if (orig >= 0 && !mappedWall && pm.extras.patches[q].type.rfind("nonConformal", 0) == 0 &&
-                            kind != FieldKind::point) {
+                            kind != FieldKind::point &&
+                            !(kind == FieldKind::vol && f.patches[orig].type != pm.extras.patches[q].type &&
+                              patchTypeIs(f.patches[orig], pm.extras.patches[q].type))) {
                             // nonConformalCyclic/Error patch fields write their type only.
                             const std::string& mt = pm.extras.patches[q].type;
                             if (f.patches[orig].type != mt)
@@ -5100,7 +5186,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                                : "tensor";
                                     out.setText("value",
                                                 dictFieldText(pp.size > 0 ? v : std::vector<double>{}, nc, lt, opts));
-                                    writeFunction1(src.dict, "uniformValue", nc, out, tool, where, &opts);
+                                    if (io::foundationDialect())
+                                        writeFunction1Of13(src.dict, "uniformValue", nc, out, opts, tool, where);
+                                    else
+                                        writeFunction1(src.dict, "uniformValue", nc, out, tool, where, &opts);
                                     pd.dict = std::move(out);
                                     pd.hasValue = true;
                                     pd.valueInPlace = true;
@@ -7148,7 +7237,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     // (v2412: the patch field writes as its processor
                     // fields did, the value where they had it; point patch
                     // fields keep the first processor's value entry.)
-                    if (esi24r && kind == FieldKind::point && pds[q].dict.findEntry("value", false, false) &&
+                    if ((esi24r || io::foundationDialect()) && kind == FieldKind::point &&
+                        pds[q].dict.findEntry("value", false, false) &&
                         pds[q].dict.entries().back()->keyword() != "value")
                         pds[q].valueInPlace = true;
                     // (genericFvPatchField::write puts the value last.)
@@ -7397,8 +7487,13 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         }
                         utilities::FoamHashOrder all;
                         for (const std::string& o : objects) all.insert(o);
-                        for (const char* cls : {"labelField", "scalarField", "vectorField", "sphericalTensorField",
-                                                "symmTensorField", "tensorField"}) {
+                        // (each Field class followed by its FieldField class:
+                        // the collision records, as CompactIOFields)
+                        for (const char* cls :
+                             {"labelField", "labelFieldField", "scalarField", "scalarFieldField", "vectorField",
+                              "vectorFieldField", "sphericalTensorField", "sphericalTensorFieldField",
+                              "symmTensorField", "symmTensorFieldField", "tensorField", "tensorFieldField"}) {
+                            const bool fieldField = std::string(cls).find("FieldField") != std::string::npos;
                             utilities::FoamHashOrder picked(objects.size());
                             for (const std::string& o : all.keys())
                                 if (joined.count(o) && joined[o].cls == cls) picked.insert(o);
@@ -7408,7 +7503,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             std::cout << "\n    Reconstructing lagrangian " << kind << "Fields\n\n";
                             for (const std::string& n : ks) {
                                 std::cout << "        " << n << "\n";
-                                joined[n].uniformForm = true;
+                                joined[n].uniformForm = !fieldField;
                                 cloud::writeList((outDir / n).string(), joined[n], loc, opts);
                             }
                         }
