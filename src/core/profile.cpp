@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "vela/core/env.hpp"
 #include "vela/core/memory.hpp"
 
 namespace vela {
@@ -62,8 +63,7 @@ std::string& currentTag() {
 namespace prof {
 int level() {
     static const int l = [] {
-        const char* e = std::getenv("VELA_PROFILE");
-        return e ? std::atoi(e) : 0;
+        return static_cast<int>(env::integer("VELA_PROFILE", 0, 0));
     }();
     return l;
 }

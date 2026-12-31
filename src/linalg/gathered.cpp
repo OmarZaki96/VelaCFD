@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/linalg/gathered.hpp"
 
 #include <algorithm>
@@ -16,8 +17,7 @@
 namespace vela::linalg {
 
 label gatherSolveCells() {
-    const char* e = std::getenv("VELA_GATHER_SOLVE_CELLS");
-    if (e && *e) return static_cast<label>(std::atol(e));
+    if (const auto v = env::integer("VELA_GATHER_SOLVE_CELLS", 0)) return static_cast<label>(*v);
 #if defined(VELA_ENABLE_CUDA)
     return 100000;
 #else

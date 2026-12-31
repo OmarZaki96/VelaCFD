@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "vela/core/env.hpp"
 #include "vela/core/exec.hpp"
 
 namespace vela {
@@ -36,8 +37,7 @@ long long& hintCells() {
 // -1 unset, else the value of VELA_AUTO_GRAPH.
 int envMode() {
     static const int m = [] {
-        const char* e = std::getenv("VELA_AUTO_GRAPH");
-        return e ? std::atoi(e) : -1;
+        return static_cast<int>(env::integer("VELA_AUTO_GRAPH", -1, 0));
     }();
     return m;
 }
@@ -45,8 +45,7 @@ int envMode() {
 #if defined(VELA_ENABLE_CUDA)
 long long maxCells() {
     static const long long n = [] {
-        const char* e = std::getenv("VELA_AUTO_GRAPH_CELLS");
-        return e ? std::atoll(e) : 300000LL;
+        return env::integer("VELA_AUTO_GRAPH_CELLS", 300000LL, 0);
     }();
     return n;
 }

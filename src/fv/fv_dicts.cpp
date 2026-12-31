@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/fv/fv_dicts.hpp"
 
 #include <cctype>
@@ -216,6 +217,8 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         g.readIfPresent("maxLevels", c.maxLevels);
         g.readIfPresent("agglomerator", c.agglomerator);
         g.readIfPresent("faceAreaWeights", c.faceAreaWeights);
+        if (c.faceAreaWeights != "directional" && c.faceAreaWeights != "magnitude")
+            throw std::runtime_error(g.path() + ": faceAreaWeights " + c.faceAreaWeights + " (directional or magnitude)");
         g.readIfPresent("mixedPrecision", c.mixedPrecision);
         g.readIfPresent("nVcycles", c.nVcycles);
     };
@@ -232,9 +235,29 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         throw std::runtime_error(d.path() + ": faceAreaWeights " + c.faceAreaWeights + " (directional or magnitude)");
     }
     if (c.nVcycles < 1) throw std::runtime_error(d.path() + ": nVcycles must be at least 1");
+    // VELA_GAMG_FACE_WEIGHTS and VELA_KRYLOV_ACCELERATION fill in what the
+    // case leaves out; an entry in the case wins (with a notice if they differ).
+    if (const auto w = env::choice("VELA_GAMG_FACE_WEIGHTS", {"directional", "magnitude"})) {
+        const bool inCase = d.found("faceAreaWeights") || (pd && pd->found("faceAreaWeights"));
+        if (!inCase)
+            c.faceAreaWeights = *w;
+        else if (*w != c.faceAreaWeights)
+            io::notices().add({io::NoticeKind::ignored, d.sourceName(), d.path() + "/faceAreaWeights",
+                               "VELA_GAMG_FACE_WEIGHTS=" + *w + " not applied: the case sets faceAreaWeights " +
+                                   c.faceAreaWeights,
+                               false});
+    }
+    const bool krylovInCase = d.found("krylovAcceleration");
     d.readIfPresent("krylovAcceleration", c.krylovAcceleration);
-    if (const char* env = std::getenv("VELA_KRYLOV_ACCELERATION"); env && *env) {
-        c.krylovAcceleration = std::string(env) != "0";
+    if (const auto f = env::flag("VELA_KRYLOV_ACCELERATION")) {
+        if (!krylovInCase)
+            c.krylovAcceleration = *f;
+        else if (*f != c.krylovAcceleration)
+            io::notices().add({io::NoticeKind::ignored, d.sourceName(), d.path() + "/krylovAcceleration",
+                               std::string("VELA_KRYLOV_ACCELERATION=") + (*f ? "1" : "0") +
+                                   " not applied: the case sets krylovAcceleration " +
+                                   (c.krylovAcceleration ? "yes" : "no"),
+                               false});
     }
     // With krylovAcceleration, one V-cycle per PCG iteration unless nVcycles
     // is given: the extra cycle costs more than the iterations it saves.
@@ -254,8 +277,7 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         throw std::runtime_error(d.path() + ": solverSelection " + selection + " (exact or auto)");
     const bool pcgFamily = c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR";
     std::string swappedFrom;
-    const char* envPcgGamg = std::getenv("VELA_PCG_GAMG");
-    if (envPcgGamg && *envPcgGamg && std::string(envPcgGamg) != "0" && pcgFamily && c.preconditioner != "GAMG") {
+    if (env::flag("VELA_PCG_GAMG", false) && pcgFamily && c.preconditioner != "GAMG") {
         swappedFrom = c.preconditioner;
         c.preconditioner = "GAMG";
         if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
@@ -263,16 +285,16 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         // more than the iterations it saves.
         c.smallMeshPreconditioner = swappedFrom;
         c.gamgMinCells = 20000;
-        if (const char* m = std::getenv("VELA_PCG_GAMG_MIN_CELLS"); m && *m) c.gamgMinCells = std::atol(m);
+        c.gamgMinCells = static_cast<label>(env::integer("VELA_PCG_GAMG_MIN_CELLS", c.gamgMinCells, 0));
     }
     // solverSelection auto: the same swap from kAutoPcgGamgMinCells cells
     // (VELA_AUTO_PCG_GAMG_MIN_CELLS, 0: never; VELA_PCG_GAMG set to any
     // value decides instead). The notice comes when a system is large
     // enough to use it.
-    if (selection == "auto" && swappedFrom.empty() && !(envPcgGamg && *envPcgGamg) && pcgFamily &&
+    if (selection == "auto" && swappedFrom.empty() && !env::flag("VELA_PCG_GAMG").has_value() && pcgFamily &&
         c.preconditioner != "GAMG") {
-        const char* m = std::getenv("VELA_AUTO_PCG_GAMG_MIN_CELLS");
-        const label minCells = m && *m ? static_cast<label>(std::atol(m)) : linalg::kAutoPcgGamgMinCells;
+        const label minCells =
+            static_cast<label>(env::integer("VELA_AUTO_PCG_GAMG_MIN_CELLS", linalg::kAutoPcgGamgMinCells, 0));
         if (minCells > 0) {
             c.smallMeshPreconditioner = c.preconditioner;
             c.preconditioner = "GAMG";
@@ -288,18 +310,17 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     // (linalg::autoSelectedControls), for what the entry leaves unset.
     if (selection == "auto" && c.solver == "GAMG") {
         const auto envLabel = [](const char* name, label def) {
-            const char* e = std::getenv(name);
-            return e && *e ? static_cast<label>(std::atol(e)) : def;
+            return static_cast<label>(env::integer(name, def, 0));
         };
-        const char* envKrylov = std::getenv("VELA_KRYLOV_ACCELERATION");
-        const char* envWeights = std::getenv("VELA_GAMG_FACE_WEIGHTS");
-        if (!d.found("krylovAcceleration") && !(envKrylov && *envKrylov)) {
+        const bool envKrylov = env::flag("VELA_KRYLOV_ACCELERATION").has_value();
+        const auto envWeights = env::choice("VELA_GAMG_FACE_WEIGHTS", {"directional", "magnitude"});
+        if (!d.found("krylovAcceleration") && !envKrylov) {
             c.autoKrylovMinCells = envLabel("VELA_AUTO_KRYLOV_MIN_CELLS", linalg::kAutoKrylovMinCells);
             c.autoKrylovOneVcycle = !d.found("nVcycles");
             c.autoKrylovSingleSweeps =
                 !d.found("nFinestSweeps") && !d.found("nPostSweeps") && !d.found("maxPostSweeps");
         }
-        if (!d.found("faceAreaWeights") && !(envWeights && *envWeights) && c.agglomerator == "faceAreaPair")
+        if (!d.found("faceAreaWeights") && !envWeights && c.agglomerator == "faceAreaPair")
             c.autoWeightsMinCells = envLabel("VELA_AUTO_WEIGHTS_MIN_CELLS", linalg::kAutoWeightsMinCells);
         c.autoNoticeFile = d.sourceName();
         c.autoNoticeKey = d.path().empty() ? "solver" : d.path() + "/solver";

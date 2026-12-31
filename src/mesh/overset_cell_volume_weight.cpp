@@ -36,6 +36,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "vela/core/env.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/mesh/overset.hpp"
 #include "vela/mesh/overset_overlap_device.hpp"
@@ -430,8 +431,7 @@ private:
     } table_;
     static bool batchOverlaps() {
         static const bool on = [] {
-            const char* v = std::getenv("VELA_OVERSET_BATCH");
-            return !(v && std::string(v) == "0");
+            return env::choice("VELA_OVERSET_BATCH", {"0", "1", "backend"}, "1") != "0";
         }();
         return on;
     }
@@ -439,8 +439,7 @@ private:
     // device in CUDA builds); any other value: host threads.
     static bool batchOnBackend() {
         static const bool on = [] {
-            const char* v = std::getenv("VELA_OVERSET_BATCH");
-            return v && std::string(v) == "backend";
+            return env::choice("VELA_OVERSET_BATCH", {"0", "1", "backend"}, "0") == "backend";
         }();
         return on;
     }
