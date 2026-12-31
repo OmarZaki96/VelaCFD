@@ -10,6 +10,7 @@
 // results agree to round-off.
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/reacting.hpp"
+#include "vela/solvers/fire.hpp"
 
 #include <typeinfo>
 
@@ -2885,7 +2886,9 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     // reactingFoam only. fireFoam's explicit fvc::ddt(psi, rho)*gh and
     // fvc::ddt(psi)*pRef, PDRFoam's and the cloud solvers' other terms are
     // Euler forms, so those still stop.
-    if ((k.backward || cn) && typeid(*this) != typeid(ReactingSolver))
+    const bool fireBackward = typeid(*this) == typeid(FireSolver) && !cn && !crankNicolson("ddt(psi,rho)") &&
+                              !crankNicolson("ddt(psi)");
+    if ((k.backward || cn) && typeid(*this) != typeid(ReactingSolver) && !fireBackward)
         io::refuse("ddtSchemes", "only the Euler and localEuler schemes are supported for " + term +
                                      " in this solver yet (reactingFoam also takes backward and CrankNicolson)");
     if (k.backward || cn) {

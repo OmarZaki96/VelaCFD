@@ -45,6 +45,13 @@
 #                      1e-5 from that). Chemistry round-off (OpenFOAM's own serial
 #                      and decomposed restarts differ by 1e-5): tolerance
 #                      1e-4 (Vela 1e-6; without the psi rule 8e-2).
+#  fireBackward2412    v2412 fireFoam, smallPoolFire2D with backward, fixed
+#                      dt, tight solvers, on 2 processors. fireFoam's
+#                      fvc::ddt(psi, rho)*gh and fvc::ddt(psi)*pRef were Euler
+#                      forms (the run was refused). Reference: OpenFOAM
+#                      v2412's decomposed restart; tolerance 1e-6 (Vela 3e-8,
+#                      OpenFOAM's own restart vs straight run 4e-8; with the
+#                      Euler forms U was 1e-2 off).
 # Vela and OpenFOAM agree to about 1e-11; tolerance 1e-9. Must-fail control:
 # vofMrf13's omega 20 -> 20.01 rpm.
 #
@@ -64,19 +71,19 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/compressibleRestart"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_COMPRESSIBLE_RESTART_TOL:-1e-9}
-CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13 vofMrfMoving13 rhoPimpleCnMoving2412 reactingCn2412 reactingBackward2412"}
+CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13 vofMrfMoving13 rhoPimpleCnMoving2412 reactingCn2412 reactingBackward2412 fireBackward2412"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 export OMP_NUM_THREADS=1
 
 times() {  # case -> "mid end"
-    case $1 in vofMrf13) echo "0.01 0.02" ;; fluidMrfMoving13) echo "0.04 0.1" ;; vofMrfMoving13) echo "0.005 0.01" ;; rhoPimpleCnMoving2412) echo "0.04 0.1" ;; reacting*) echo "4e-05 8e-05" ;; *) echo "0.2 0.4" ;; esac
+    case $1 in vofMrf13) echo "0.01 0.02" ;; fluidMrfMoving13) echo "0.04 0.1" ;; vofMrfMoving13) echo "0.005 0.01" ;; rhoPimpleCnMoving2412) echo "0.04 0.1" ;; reacting*) echo "4e-05 8e-05" ;; fire*) echo "0.01 0.02" ;; *) echo "0.2 0.4" ;; esac
 }
 names() {
     case $1 in vofMrf13 | vofMrfMoving13) echo "U p_rgh alpha.water" ;; *) echo "U p T" ;; esac
 }
 tolerance() {
-    case $1 in reacting*) echo "${VELA_REACTING_RESTART_TOL:-1e-4}" ;; *) echo "$TOL" ;; esac
+    case $1 in reacting*) echo "${VELA_REACTING_RESTART_TOL:-1e-4}" ;; fire*) echo 1e-6 ;; *) echo "$TOL" ;; esac
 }
 version() {
     case $1 in *2412) echo v2412 ;; *) echo 13 ;; esac
@@ -91,6 +98,7 @@ setUp() {  # case dir mid
 preProcess() {  # runner dir
     (cd "$2" && $1 blockMesh > log.blockMesh 2>&1 &&
         { [ ! -f system/topoSetDict ] || $1 topoSet > log.topoSet 2>&1; } &&
+        { [ ! -f system/createPatchDict ] || $1 createPatch -overwrite > log.createPatch 2>&1; } &&
         { [ ! -f system/setFieldsDict ] || $1 setFields > log.setFields 2>&1; })
 }
 

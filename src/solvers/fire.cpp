@@ -1277,8 +1277,16 @@ void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCor
     // fvc::ddt(psi)*pRef.
     Array<scalar> unused, ddtDiag, ddtSource;
     legacyPressureDdt(unused, ddtDiag, ddtSource);
-    const scalar rDt = ddtCoeffs("ddt(psi," + pName + ")").rDt;
+    // fvc::ddt(psi, rho) and fvc::ddt(psi): Euler, or backward
+    // rDt*(c*x - c0*x0 + c00*x00) with x00 the levels' old-old values.
+    const DdtCoeffs kPr = ddtCoeffs("ddt(psi,rho)");
+    const DdtCoeffs kP = ddtCoeffs("ddt(psi)");
     rho0_.ensure0(rho_->internal(), rho_->boundary());
+    if (kPr.backward || kP.backward) {
+        psi0_.ensure00();
+        rho0_.ensure00();
+    }
+    const bool bwPr = kPr.backward, bwP = kP.backward;
 
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
@@ -1292,14 +1300,19 @@ void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCor
             const scalar* ps0 = psi0_.c0.data();
             const scalar* r = rho_->internal().data();
             const scalar* r0 = rho0_.c0.data();
+            const scalar* ps00 = bwPr || bwP ? psi0_.c00.data() : ps0;
+            const scalar* r00 = bwPr ? rho0_.c00.data() : r0;
             const scalar* gh = gh_->internal().data();
             const scalar* dv = divPhiHbyA.internal().data();
             const scalar pRef = pRef_;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = mv.V[c];
-                    const scalar ddtPsiRho = rDt * (ps[c] * r[c] - ps0[c] * r0[c]);
-                    const scalar ddtPsi = rDt * (ps[c] - ps0[c]);
+                    const scalar ddtPsiRho =
+                        bwPr ? kPr.rDt * (kPr.c * ps[c] * r[c] - kPr.c0 * ps0[c] * r0[c] + kPr.c00 * ps00[c] * r00[c])
+                             : kPr.rDt * (ps[c] * r[c] - ps0[c] * r0[c]);
+                    const scalar ddtPsi = bwP ? kP.rDt * (kP.c * ps[c] - kP.c0 * ps0[c] + kP.c00 * ps00[c])
+                                              : kP.rDt * (ps[c] - ps0[c]);
                     scalar s = cs[c] - V * (ddtPsiRho * gh[c]);
                     s = s - V * (ddtPsi * pRef);
                     s = s - V * dv[c];
