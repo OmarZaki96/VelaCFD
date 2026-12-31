@@ -1908,28 +1908,28 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.valueInPlace = true;
         return;
     }
-    if (t == "mappedField" && !io::foundationDialect() && io::esiVersion() >= 2412) {
-        // v2412 mappedFieldFvPatchField::write: mappedPatchBase::write
-        // (sampleMode, sampleRegion and samplePatch when set, no offset for
-        // a collocated nearestPatchFace), mappedPatchFieldBase::write (field
-        // only when it is not the field's own name, setAverage/average only
-        // when set), then the value.
+    if (t == "mappedField" && io::esiSince(2106)) {
+        // ESI mappedFieldFvPatchField::write (from v2106): mappedPatchBase::
+        // write (sampleMode, sampleRegion and samplePatch when set, then
+        // offsetMode and offset unless a collocated nearestPatchFace),
+        // mappedPatchFieldBase::write (field, from v2206 only when it is not
+        // the field's own name; setAverage/average only when set;
+        // interpolationScheme for nearestCell), then the value.
         const std::string mode = d.get<std::string>("sampleMode");
-        if (mode != "nearestPatchFace")
-            io::refuse(tool, where + ": mappedField sampleMode " + mode + " in a v2412 case");
+        if (mode != "nearestPatchFace" && mode != "nearestCell")
+            io::refuse(tool, where + ": mappedField sampleMode " + mode + " in an ESI case");
         for (const char* k : {"sampleWorld", "sampleDatabase", "coupleGroup", "offsets", "distance"})
             if (has(k)) io::refuse(tool, where + ": mappedField with " + k + " in a v2412 case");
         if (has("offsetMode") && d.get<std::string>("offsetMode") != "uniform")
             io::refuse(tool, where + ": mappedField offsetMode " + d.get<std::string>("offsetMode"));
+        std::vector<double> off = {0, 0, 0};
         if (has("offset")) {
-            const std::vector<double> off = d.get<std::vector<double>>("offset");
-            if (off.size() != 3 || off[0] != 0 || off[1] != 0 || off[2] != 0)
-                io::refuse(tool, where + ": mappedField with a non-zero offset in a v2412 case");
+            off = d.get<std::vector<double>>("offset");
+            if (off.size() != 3) throw std::runtime_error(where + ": offset: not a vector");
         }
-        bool setAverage = false;
-        if (has("setAverage") && !io::parseSwitch(d.get<std::string>("setAverage"), setAverage))
-            throw std::runtime_error(where + ": setAverage: not a switch");
-        if (setAverage) io::refuse(tool, where + ": mappedField with setAverage in a v2412 case");
+        const bool collocated = mode == "nearestPatchFace" && off[0] == 0 && off[1] == 0 && off[2] == 0;
+        if (d.getOrDefault<bool>("setAverage", false))
+            io::refuse(tool, where + ": mappedField with setAverage in an ESI case");
         io::Dictionary out;
         out.setText("type", t);
         if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
@@ -1942,7 +1942,15 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         out.setText("sampleRegion", sr);
         if (has("samplePatch") && !d.get<std::string>("samplePatch").empty())
             out.setText("samplePatch", d.get<std::string>("samplePatch"));
-        if (has("field") && d.get<std::string>("field") != fieldName) out.setText("field", d.get<std::string>("field"));
+        if (!collocated) {
+            out.setText("offsetMode", "uniform");
+            out.set("offset", d.lookupStream("offset"));
+        }
+        const std::string fn = has("field") ? d.get<std::string>("field") : fieldName;
+        if (fn != fieldName || !io::esiSince(2206)) out.setText("field", fn);
+        if (mode == "nearestCell")
+            out.setText("interpolationScheme",
+                        has("interpolationScheme") ? d.get<std::string>("interpolationScheme") : "cell");
         if (!has("value")) io::refuse(tool, where + ": mappedField without a value");
         out.set("value", d.lookupStream("value"));
         d = std::move(out);

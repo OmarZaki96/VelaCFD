@@ -5508,7 +5508,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                     std::vector<std::string> keys;
                                     for (const io::Entry* e : pd.dict.entries())
                                         if (e->isStream() && !e->stream().empty() && e->keyword() != "value" &&
-                                            ((!generic && e->stream()[0].isWord("uniform")) ||
+                                            ((!generic && e->stream().size() >= 2 && e->stream()[0].isWord("uniform")) ||
                                              e->stream()[0].isWord("nonuniform")))
                                             keys.push_back(e->keyword());
                                     for (const std::string& k : keys) {

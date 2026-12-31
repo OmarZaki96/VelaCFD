@@ -8,7 +8,10 @@
 #     v2412 forms from v2106 (e.g. "table;" with its Coeffs dictionary);
 #   - mixed writes its (zero) source term from v2112;
 #   - inletOutlet/outletInlet without a value start from the cell values next
-#     to the patch from v2306 (the inlet value before).
+#     to the patch from v2306 (the inlet value before);
+#   - mappedField: offsetMode/offset unless collocated, its own field name
+#     written until v2206 (and an empty processor patch keeps the one-word
+#     offsetMode).
 # Case: pitzDaily (simple decomposition in two) with fields using these
 # conditions. The processor field files are compared token by token
 # (comments left out) with stored OpenFOAM v2106, v2212 and v2306 output
@@ -80,6 +83,9 @@ for i, f in enumerate(['constant 5', '{ type sine; frequency 1; amplitude 2; sca
                        'tableFile; uniformValueCoeffs { file "<constant>/tab"; }']):
     field('g%d' % i, 'volScalarField', z, 'uniform 0', 'type uniformFixedValue; uniformValue %s; value uniform 0;' % f,
           'type zeroGradient;', 'type zeroGradient;')
+field('m1', 'volScalarField', z, 'uniform 0', 'type fixedValue; value uniform 1;',
+      'type mappedField; sampleMode nearestCell; offset (-0.01 0 0); sampleRegion region0; samplePatch none; '
+      'field m1; setAverage 0; average 0; interpolationScheme cell; value uniform 0;', 'type zeroGradient;')
 PY
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { tail -n 20 "$1/log.blockMesh"; echo "blockMesh failed"; exit 1; }
 }
