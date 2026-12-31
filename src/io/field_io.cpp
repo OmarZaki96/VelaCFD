@@ -730,8 +730,11 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                         const std::string line = text.substr(at, eol - at);
                         const std::size_t ind = line.find_first_not_of(' ');
                         bool pad = false;
+                        // (filmContactAngle's contactAngle is a model, not a
+                        // Function1: its keyword is not padded.)
                         if (ind != std::string::npos && ind >= 8 && line.find(' ', ind) == std::string::npos &&
-                            line.find(';') == std::string::npos && eol < text.size()) {
+                            line.find(';') == std::string::npos && eol < text.size() &&
+                            line.compare(ind, std::string::npos, "contactAngle") != 0) {
                             const std::string open =
                                 std::string(ind, ' ') + "{\n" + std::string(ind + 4, ' ') + "type ";
                             pad = text.compare(eol + 1, open.size(), open) == 0;

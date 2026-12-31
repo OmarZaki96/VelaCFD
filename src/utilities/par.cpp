@@ -970,7 +970,14 @@ int runRegionPasses(const std::vector<std::string>& argv, const Args& a, bool de
             if (S.size() == 2 && S[1].empty()) continue;  // (-noFields: nothing for the region)
             if (S.size() < 3 || !S[1].empty() || !S.back().empty())
                 throw std::runtime_error("unexpected log of region " + names[r] + " at " + S[0]);
-            for (std::size_t i = 2; i + 1 < S.size(); ++i) std::cout << pre(r) << S[i] << "\n";
+            for (std::size_t i = 2; i + 1 < S.size(); ++i) {
+                // OpenFOAM 13/14 collect a region's uniform directory after
+                // all regions (below), not in the region's own pass.
+                if (io::foundationDialect() && (S[i] == "Collecting uniform files" ||
+                                                (S[i].empty() && i + 1 < S.size() && S[i + 1] == "Collecting uniform files")))
+                    continue;
+                std::cout << pre(r) << S[i] << "\n";
+            }
             std::cout << glob << "\n";
         }
         // OpenFOAM 13/14: then the time's own uniform directory and each
