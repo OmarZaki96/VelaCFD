@@ -8136,9 +8136,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto curPointLevel = [&]() -> const std::vector<label>& {
             return engineOn ? hexPtr->pointLevel() : fixedPointLevel;
         };
+        // meshRefinement::meshedPatches(): the surface and faceZone patches
+        // that are not constraint types (a surface patch of type empty is
+        // not meshed).
+        static const std::set<std::string> kMeshedConstraint = {
+            "empty",     "symmetry",        "symmetryPlane",           "wedge",   "cyclic",
+            "cyclicAMI", "cyclicACMI",      "cyclicSlip",              "processor", "processorCyclic",
+            "nonuniformTransformCyclic", "cyclicPeriodicAMI", "cyclicRepeatAMI"};
         auto isMeshedPatch = [&](label patch) {
-            return std::find(meshedPatches.begin(), meshedPatches.end(),
-                             mesh.patches[static_cast<std::size_t>(patch)].name) != meshedPatches.end();
+            const Patch& pt = mesh.patches[static_cast<std::size_t>(patch)];
+            return !kMeshedConstraint.count(pt.type) &&
+                   std::find(meshedPatches.begin(), meshedPatches.end(), pt.name) != meshedPatches.end();
         };
         // Coupled (cyclic) patches: per patch its neighbour patch (-1 when not
         // coupled).
@@ -14222,7 +14230,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<label> ids;
             for (const std::string& n : meshedPatches)
                 for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                    if (mesh.patches[p].name == n) ids.push_back(static_cast<label>(p));
+                    if (mesh.patches[p].name == n && !kMeshedConstraint.count(mesh.patches[p].type))
+                        ids.push_back(static_cast<label>(p));
             return ids;
         };
         // meshRefinement::nearestPatch: per face the meshed patch a
