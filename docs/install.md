@@ -233,6 +233,9 @@ uninterrupted one)
   cases. Restarting a split Crank-Nicolson run can be much further off in
   pressure (13% in an OpenFOAM 13 channel, 90% in a v2412 one). Serial runs,
   and Euler, are right.
+- A cloud in a decomposed run whose cyclicAMI patches are split between
+  processors silently loses the parcels that reach the AMI. Keep the AMI
+  patches on one processor.
 - Decomposed kOmegaSST runs with a `Gauss harmonic` diffusion scheme: k and
   nut can be up to 0.5% off next to the processor boundaries.
 - OpenFOAM v1912 to v2606 cases that give a time scheme for the
