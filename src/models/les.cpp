@@ -203,6 +203,11 @@ std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& g
             lo = std::min(lo, x);
             hi = std::max(hi, x);
         }
+        // (mesh.bounds() spans the whole decomposed mesh)
+        if (parallel::active()) {
+            lo = parallel::min(lo);
+            hi = parallel::max(hi);
+        }
         const scalar t = hi - lo;
         for (std::size_t c = 0; c < d.size(); ++c) d[c] = deltaCoeff * std::sqrt(geom.cellVolumes[c] / t);
     } else {
