@@ -31,6 +31,8 @@
 # which VelaCFD must read (data in tests/solvers/data/of14CapillaryRestart;
 # U, p_rgh and alpha.water to 1e-9). Must-fail control: theta0 60 in the
 # written sub-dictionary must FAIL.
+# Also capillaryRise at 0.2 s, one step: the wall's first value comes from
+# the stored gradient unlimited (OpenFOAM's constructor).
 # Another case: OpenFOAM 13's dahl (incompressibleDriftFlux) restarted from
 # 0.3 to 0.6. OpenFOAM 13 reads the stored Udm and its first alpha solve
 # uses it (Udm is corrected only after the alpha equation); VelaCFD
@@ -162,6 +164,21 @@ elif compare "$WORK/capControl" > "$WORK/capControl.log" 2>&1; then
 else
     echo "   control: FAILED as it must"
 fi
+
+# OpenFOAM 14's capillaryRise as OpenFOAM 14 wrote it at 0.2 s (the
+# meniscus at the walls, where the stored contact-angle gradient puts the
+# wall value near 1), one step. OpenFOAM's constructor evaluates the wall
+# with the gradient as read, unlimited, and the first contact-angle
+# correction's gradient limit measures from that value; VelaCFD limited the
+# read gradient already (alpha.water 1e-5, p_rgh 1e-4 off). The mesh is
+# made by VelaCFD's blockMesh.
+REF="$HERE/data/of14CapillaryLate"
+FIELDS="U p_rgh alpha.water"
+END=0.200012
+echo "== VelaCFD restarts OpenFOAM 14's capillaryRise at 0.200003 (stored wall gradient at the meniscus), compared at $END"
+unpack "$WORK/capLate"
+(cd "$WORK/capLate" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "   blockMesh failed"; FAILED="$FAILED capLateMesh"; }
+if run "$WORK/capLate" && compare "$WORK/capLate"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED capillaryLate"; fi
 
 # Same stored case with 2 alpha sub-cycles, one step: OpenFOAM 13/14 keep
 # the sub-cycles' time-weighted mean alpha flux (and write it); VelaCFD
