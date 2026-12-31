@@ -1,0 +1,1 @@
+- reconstructParMesh in cases from ESI releases v2106 to v2406 now merges by the processor boundaries, as OpenFOAM does from v2106, and accepts `-procMatch` and `-allRegions`. Before, these cases stopped on the merge-tolerance check that only geometric matching needs.
