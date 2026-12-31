@@ -1,0 +1,1 @@
+- A decomposed restart with backward time stepping and a `massFlowRate` flowRateInletVelocity inlet no longer hangs at the start when some processors hold none of the inlet's faces (building the read `U_0`, only the inlet's processors joined the density sum).

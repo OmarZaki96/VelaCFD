@@ -2215,12 +2215,15 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     // OpenFOAM evaluates the condition at construction, whatever the file's
     // "value" says: the uniform profile here, the extrapolated one through
     // updateOnConstruction().
-    if (size_ > 0 && !deferred_) {
-        const scalar* rhof = densityField();
+    // Every processor joins the density sum, also one without faces of the
+    // patch (a decomposed restart builds U_0 after rho exists: the
+    // processors with inlet faces waited for the others).
+    if (!deferred_) {
+        const scalar* rhof = size_ > 0 ? densityField() : nullptr;
         const scalar rhoArea =
             hasDensityField() ? rhoAreaSum(ctx.mesh().view(), start_, size_, rhof, 1) : rho0() * area_;
         const scalar Un = -flowRate_->value(ctx.registry().time()) / rhoArea;
-        uniformNormalKernel(ctx.mesh().view(), start_, size_, Un, refValue().data());
+        if (size_ > 0) uniformNormalKernel(ctx.mesh().view(), start_, size_, Un, refValue().data());
     }
 }
 
