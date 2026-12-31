@@ -34,6 +34,7 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "zone_sub_mesh.hpp"
 
 namespace vela::functionObjects {
@@ -306,7 +307,22 @@ void FieldMinMax::write() {
         int pmn = 0, pmx = 0;  // processors of the minimum and maximum
     };
     std::vector<Result> results;
-    for (const auto& f : fields_) {
+    // v2412 writes the fields in sorted order. v1912 takes them from a
+    // wordHashSet (fieldSelection::selectionNames, scalars inserted before
+    // vectors), so its rows come in hash-table order: angledDuct's
+    // (p U T k) is written mag(U), k, p, T.
+    std::vector<std::string> order = fields_;
+    if (!io::v2412Dialect() && !io::foundationDialect()) {
+        utilities::FoamHashOrder set(128);
+        for (const auto& f : fields_)
+            if (scalarField(f)) set.insert(f);
+        for (const auto& f : fields_)
+            if (!scalarField(f) && vectorField(f)) set.insert(f);
+        order = set.keys();
+        for (const auto& f : fields_)
+            if (!scalarField(f) && !vectorField(f)) order.push_back(f);
+    }
+    for (const auto& f : order) {
         const fv::volScalarField* s = scalarField(f);
         const fv::volVectorField* v = s ? nullptr : vectorField(f);
         if (!s && !v) {
