@@ -13,6 +13,13 @@
 #      match.
 #   4. VelaCFD runs to 0.005 itself (it must write H2O_0) and restarts;
 #      OpenFOAM restarting from VelaCFD's 0.005 must match VelaCFD.
+#   5. Injection after a restart: model1 becomes a patchInjection from SOI
+#      0.006 (its parcels' nParticle scales with 1/volumeTotal; the manual
+#      injection's does not) and the saved volumeTotal
+#      (uniform/.../reactingCloud1OutputProperties) is doubled. OpenFOAM's injection models set volumeTotal again in their
+#      constructors (only injectedParticle(Distribution)Injection keep the
+#      file's), so it is ignored: VelaCFD must match, parcel nParticle
+#      included. Must-fail control: massTotal doubled must NOT match.
 #
 # Usage: source <OpenFOAM v1912>/etc/bashrc;
 #        tests/lagrangian/reacting_parcel_restart_validation.sh <build-dir> [work-dir]
@@ -91,5 +98,51 @@ vela "$WORK/own" log.vela
 of "$WORK/ownOf" log.run
 if check own "$WORK/ownOf" "$WORK/own"; then cat "$WORK/own/compare.txt"; echo "PASS OpenFOAM restarts from VelaCFD's output"
 else cat "$WORK/own/compare.txt"; echo "FAIL OpenFOAM restarts from VelaCFD's output"; fail=1; fi
+
+for k in lateOf late lateControl; do
+    rm -rf "${WORK:?}/$k"
+    cp -r "$WORK/half" "$WORK/$k"
+    restartAt "$WORK/$k"
+    python3 - "$WORK/$k/constant/reactingCloud1Properties" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index("type            manualInjection;")
+j = s.index("sizeDistribution", i)
+s = s[:i] + """type            patchInjection;
+            massTotal       4.188792e-09;
+            parcelBasisType mass;
+            SOI             0.006;
+            duration        0.002;
+            patch           inlet;
+            parcelsPerSecond 2000;
+            U0              (0 0.5 0);
+            flowRateProfile constant 1;
+            """ + s[j:]
+open(p, "w").write(s)
+PY
+    python3 - "$WORK/$k/0.005/uniform/lagrangian/reactingCloud1/reactingCloud1OutputProperties" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, n = re.subn(r"(volumeTotal\s+)([0-9.eE+-]+);", lambda m: m.group(1) + repr(2 * float(m.group(2))) + ";", s)
+assert n == 1, "volumeTotal not found in " + p
+open(p, "w").write(s)
+PY
+done
+grep -q "SOI *0.006;" "$WORK/late/constant/reactingCloud1Properties" || { echo "SOI edit failed"; exit 1; }
+sed -i 's/^\( *massTotal *\)4.188792e-09;/\18.377584e-09;/' "$WORK/lateControl/constant/reactingCloud1Properties"
+grep -q "8.377584e-09" "$WORK/lateControl/constant/reactingCloud1Properties" || { echo "massTotal edit failed"; exit 1; }
+of "$WORK/lateOf" log.run
+vela "$WORK/late" log.vela
+vela "$WORK/lateControl" log.vela
+checkLate() { # ref test
+    python3 "$COMPARE" "$1/0.01" "$2/0.01" "$TOL" $FIELDS > "$2/compare.txt" 2>&1 &&
+        python3 "$CLOUD" "$1/0.01/lagrangian/reactingCloud1" "$2/0.01/lagrangian/reactingCloud1" "$TOL" "U,d,T,nParticle" >> "$2/compare.txt" 2>&1
+}
+if checkLate "$WORK/lateOf" "$WORK/late"; then cat "$WORK/late/compare.txt"; echo "PASS injection after a restart ignores the saved volumeTotal"
+else cat "$WORK/late/compare.txt"; echo "FAIL injection after a restart (saved volumeTotal)"; fail=1; fi
+if checkLate "$WORK/lateOf" "$WORK/lateControl"; then echo "FAIL must-fail control (massTotal doubled) matched"; fail=1
+else echo "PASS must-fail control (massTotal doubled differs)"; fi
 
 if [ "$fail" = 0 ]; then echo "== reactingParcelFoam restart validation: PASS"; else echo "== reactingParcelFoam restart validation: FAIL"; exit 1; fi

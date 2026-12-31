@@ -13063,7 +13063,12 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
         if (const io::Dictionary* im = op.findDict("injectionModel"))
             for (Injector& in : injectors_)
                 if (const io::Dictionary* m = im->findDict(in.name)) {
-                    in.volumeTotal = m->getOrDefault<double>("volumeTotal", in.volumeTotal);
+                    // ESI: the injection base class reads volumeTotal, but
+                    // every model except the two that restart from their saved
+                    // particle lists sets it again in its constructor, so the
+                    // file's (rounded) value is not used.
+                    if (in.type == 4 || in.type == 5)
+                        in.volumeTotal = m->getOrDefault<double>("volumeTotal", in.volumeTotal);
                     in.massInjected = m->getOrDefault<double>("massInjected", 0.0);
                     in.nInjections = static_cast<label>(m->getOrDefault<double>("nInjections", 0.0));
                     in.parcelsAddedTotal = static_cast<label>(m->getOrDefault<double>("parcelsAddedTotal", 0.0));
