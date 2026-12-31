@@ -24,6 +24,10 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
 template <class T>
 void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data);
 
+// OpenFOAM 13/14's MRFnoSlip walls start with the velocity written (the
+// zone's Omega x r on a restart), which the turbulence model's first nut sees.
+void keepReadRotatingWallValues(fv::volVectorField& U, const io::FieldData& data);
+
 // FieldData for writing `field`, keeping the boundary entries of `original`
 // (types, inletValue, ...) and replacing values with the current ones.
 template <class T>

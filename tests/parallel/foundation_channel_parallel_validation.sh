@@ -18,6 +18,10 @@
 # wrote at t = 0.4: its decomposed start from t = 0 treats split periodic
 # patches differently from its serial one (docs/parallel.md).
 #
+# restartMRF rotates a zone at the lower wall (MRFProperties, MRFnoSlip):
+# OpenFOAM 13 then evaluates U before the first step, unlike without a zone,
+# and its first nut sees the rotating wall's velocity of the file.
+#
 # Must-fail control: another Ubar must change U.
 #
 # Usage: tests/parallel/foundation_channel_parallel_validation.sh <build-dir> [work-dir]
@@ -38,6 +42,11 @@ run() { # run <case> [sed expression for fvConstraints] [restart time] [ddt sche
     tar -xJf "$HERE/data/foundationChannel.tar.xz" -C "$1" --strip-components=1
     if [ -n "$2" ]; then sed -i "$2" "$1/system/fvConstraints"; fi
     if [ -n "$6" ]; then cp -r "$1/$6"/* "$1"; rm "$1"/constant/{momentumTransport,physicalProperties} "$1"/system/{fvConstraints,functions}; fi
+    if [ "$5" = reference_restart_MRF ]; then
+        cp -r "$1"/mrf/* "$1"
+        sed -i '0,/noSlip/s/noSlip/MRFnoSlip/' "$1/0/U"
+        "$BUILD/vela" createZones -case "$1" > "$1/log.createZones"
+    fi
     if [ -n "$4" ]; then sed -i "s/default  *backward;/default $4;/" "$1/system/fvSchemes"; fi
     "$BUILD/vela" decomposePar -case "$1" > "$1/log.decomposePar"
     if [ -d "$1/files" ]; then
@@ -57,6 +66,7 @@ run "$WORK/case"
 run "$WORK/restart" "" 0.4
 run "$WORK/restartCN" "" 0.4 "CrankNicolson 0.9" reference_restart_CN
 grep -q CrankNicolson "$WORK/restartCN/system/fvSchemes"
+run "$WORK/restartMRF" "" 0.4 "" reference_restart_MRF
 run "$WORK/restartV2412" "" "" "" reference_v2412 v2412
 run "$WORK/control" 's/0\.1335/0.1345/'
 grep -q "0.1345" "$WORK/control/system/fvConstraints"
@@ -87,7 +97,7 @@ def worst(case):
 
 
 bad = False
-for case in ("case", "restart", "restartCN", "restartV2412"):
+for case in ("case", "restart", "restartCN", "restartMRF", "restartV2412"):
     for name, d in worst(f"{sys.argv[1]}/{case}").items():
         print(f"  {case} {name}: {d:.1e} (tolerance {TOLERANCE:.0e})")
         bad |= not d <= TOLERANCE

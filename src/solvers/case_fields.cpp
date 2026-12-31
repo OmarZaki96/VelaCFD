@@ -905,6 +905,21 @@ void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data) {
     if (parallel::max(faces.empty() ? scalar(0) : scalar(1)) > 0) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
 }
 
+void keepReadRotatingWallValues(fv::volVectorField& U, const io::FieldData& data) {
+    const auto& patches = U.context().patches();
+    const label nInt = U.context().nInternalFaces();
+    std::vector<Vec3> b;
+    for (std::size_t p = 0; p < patches.size() && p < data.patches.size(); ++p) {
+        const io::PatchFieldData& pd = data.patches[p];
+        if (!pd.hasValue || patches[p].size == 0 || pd.dict.getOrDefault<std::string>("type", "") != "MRFnoSlip")
+            continue;
+        if (b.empty()) b = U.boundaryToHost();
+        const std::vector<Vec3> v = toValues<Vec3>(data.patchValues(p, static_cast<std::size_t>(patches[p].size)));
+        std::copy(v.begin(), v.end(), b.begin() + (patches[p].start - nInt));
+    }
+    if (!b.empty()) U.boundary().assign(b);
+}
+
 template <class T>
 fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& data0) {
     fv::VolField<T> f0 = makeVolField<T>(ctx, data0);

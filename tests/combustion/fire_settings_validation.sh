@@ -18,7 +18,9 @@
 # with meanVelocityForce, limitMag and nonUnityLewisEddyDiffusivity's Sct.
 # meanVelocityForce changes U after its last evaluation, so the values on the
 # processor boundary are the ones from before it, in the old time levels of
-# backward and Crank-Nicolson and in the restart files too.
+# backward and Crank-Nicolson and in the restart files too. With a rotating
+# zone OpenFOAM 13 evaluates U before the first step instead (the MRF case,
+# which has its own mesh with periodic sides and a wall inside).
 #
 # The PaSR and heRhoThermo cases cover the heat release in the radiation
 # (EhrrCoeff), heated floors and `consistent` in the other buoyant solver, and

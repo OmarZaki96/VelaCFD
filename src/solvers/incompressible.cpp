@@ -775,6 +775,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         // before U is used, and a solver rebuilt after a refinement reads
         // mapped values here, not written ones.)
         if (io::foundationDialect() && !meshDynamic()) holdReadProcessorValues(*U_, Udata_);
+        if (io::foundationDialect()) keepReadRotatingWallValues(*U_, Udata_);
         readActiveBaffles();
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
@@ -1519,6 +1520,13 @@ void IncompressibleSolver::readRestartOldTimes() {
     }
     readCrankNicolsonRestart();
     readExtraRestartOldTimes();
+    // OpenFOAM 13/14 with MRF zones evaluate U's conditions before the first
+    // step, to construct the face momentum (preSolve): the processor values a
+    // meanVelocityForce left behind in the files are gone, unlike without MRF.
+    if (io::foundationDialect() && mrf_ && !mrf_->empty() && !meshDynamic() && setup_.readU && U_) {
+        U_->correctBoundaryConditions();
+        mrf_->correctBoundaryVelocity(*U_);
+    }
     if (io::foundationDialect() && mrf_ && !mrf_->empty() && !meshDynamic() && !staticUf_ && !compressible_ &&
         !setup_.twoPhase && !setup_.passive && U_ && phi_) {
         mrfUf_ = true;

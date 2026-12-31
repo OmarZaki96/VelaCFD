@@ -1134,6 +1134,9 @@ void CompressibleSolver::readExtraRestartOldTimes() {
         }
     }
     const bool hasU0 = seedLevels(*ctx_, case_, t, U0_, *U_);
+    // U_0 keeps its written processor values, also where U itself is evaluated
+    // before the first step (OpenFOAM 13/14 with MRF zones).
+    if (hasU0 && dist::active() && !io::v2412Dialect()) U0Held_ = true;
     // (OpenFOAM 13/14: K makes its old level lazily, as K itself when the
     // energy equation first asks for it.)
     // (chtMultiRegionFoam's fluid regions have no createK.H: K is created
@@ -1591,6 +1594,8 @@ void CompressibleSolver::storeOldTimesRho() {
     T0_.advance(thermo_->T().internal(), thermo_->T().boundary());
     psi0_.advance(thermo_->psi().internal(), thermo_->psi().boundary());
     if (buoyant_) pt0_.advance(pt_->internal(), pt_->boundary());
+    // (An older level may be held while this one is not: its ghosts are read too.)
+    if (dist::active()) U_->updateGhosts();
     U0_.advance(U_->internal(), U_->boundary());
     U00Held_ = U0Held_;
     // The same on every process: the correction then exchanges ghosts.
