@@ -324,10 +324,10 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         for (const SeparatedLink& l : links)
             for (const Entry& e : own[static_cast<sz>(l.from)]) addInto(eff[static_cast<sz>(l.to)], e.id, l.coeff * e.w, e.t);
     }
-    // v2412 (volPointInterpolation::makeWeights): with separated coupled
-    // patches, every boundary point's value is divided by the interpolation
-    // of one there.
-    if (io::v2412Dialect() && (!links.empty() || anyCycPair)) {
+    // From v2012 (volPointInterpolation::makeWeights/interpolateOne): with
+    // separated coupled patches, every boundary point's value is divided by
+    // the interpolation of one there.
+    if (io::esiSince(2012) && (!links.empty() || anyCycPair)) {
         std::vector<char> boundaryPoint(static_cast<sz>(nPoints_), 0);
         for (label f = ni; f < nf; ++f)
             for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k)

@@ -224,8 +224,14 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         // first step's momentum sees nut as read.
         createTurbulence(nullptr, !rhoVariable_);
     }
-    // v2412's overInterDyMFoam has no initial flux correction.
-    setupCorrectPhiAndMotion(!(overset_ && io::v2412Dialect()));
+    // overInterDyMFoam's initial flux correction: always up to v2012; from
+    // v2106 only with PIMPLE correctPhi (default yes); none from v2212.
+    bool initialCorrectPhi = !(overset_ && io::esiSince(2212));
+    if (overset_ && initialCorrectPhi && io::esiSince(2106)) {
+        const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+        initialCorrectPhi = !pd || pd->getOrDefault<bool>("correctPhi", true);
+    }
+    setupCorrectPhiAndMotion(initialCorrectPhi);
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -1292,7 +1298,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         // a temporary with calculated patches, whose limiter gradient takes
         // the scheme named after the expression (so the default, not
         // grad(alpha1)).
-        const bool v1912Blend = !io::v2412Dialect() && !io::foundationDialect() && !foundationCompression_ &&
+        // From v2112 the flux takes phi and alpha1 (VoF/alphaEqn.H).
+        const bool v1912Blend = !io::esiSince(2112) && !io::foundationDialect() && !foundationCompression_ &&
                                 (typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(OverInterSolver) ||
                                  dynamic_cast<const CompressibleInterSolver*>(this) != nullptr ||
                                  dynamic_cast<const MPPICInterSolver*>(this) != nullptr);
@@ -1367,8 +1374,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             // ...) takes this flux with phi and alpha1 also under
             // CrankNicolson (v1912: phiCN and the blended alpha); only
             // MPPICInterFoam keeps the blend.
-            const bool cnBlend = !(io::v2412Dialect() && !io::foundationDialect() &&
-                                   dynamic_cast<const MPPICInterSolver*>(this) == nullptr);
+            // (from v2112's VoF/alphaEqn.H)
+            const bool cnBlend = !(io::esiSince(2112) && dynamic_cast<const MPPICInterSolver*>(this) == nullptr);
             const fv::surfaceScalarField& phiU = cnBlend ? phiCN : phi;
             fv::GradScheme gradBlend = gradA1;
             if (v1912Blend) {
@@ -1394,9 +1401,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     o[f] = v.active(f) != 0 ? ph[f] * af[f] + (ar ? m2[f] * ar[f] : scalar(0)) : scalar(0);
                 });
         }
-        // OpenFOAM v2412 keeps this flux in interFoam's alphaPhiUn (the
-        // phase form of scalarTransport convects with it).
-        if (typeid(*this) == typeid(InterSolver) && !io::foundationDialect() && io::v2412Dialect()) {
+        // OpenFOAM keeps this flux in interFoam's alphaPhiUn from v2112 (the
+        // phase form of scalarTransport convects with it; up to v2106 the
+        // registered alphaPhiUn stays zero).
+        if (typeid(*this) == typeid(InterSolver) && io::esiSince(2112)) {
             if (!alphaPhiUnV2412_) alphaPhiUnV2412_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhiUn");
             alphaPhiUnV2412_->values() = alphaPhiUn.values().clone();
         }
@@ -2246,7 +2254,8 @@ void InterSolver::step() {
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
-    if (nAlphaSubCycles_ > 1 && !io::foundationDialect() && io::esiVersion() >= 2412) writeAlpha0_ = true;
+    // From v2012 (subCycleField keeps the old-old level): checked with v2006/v2012.
+    if (nAlphaSubCycles_ > 1 && io::esiSince(2012)) writeAlpha0_ = true;
     {
         // Crank-Nicolson ddt(alpha) off-centres from the second step (or
         // from the first one on a restart with the alpha flux).
@@ -2491,8 +2500,9 @@ int InterSolver::run() {
 void InterSolver::readTurbulenceDensity() {
     const std::string& app = case_.control().application;
     // overInterDyMFoam builds incompressible::turbulenceModel (never reads
-    // density); interFoam and interIsoFoam the interPhase transport model.
-    if (!io::v2412Dialect() || (app != "interFoam" && app != "interIsoFoam") ||
+    // density); interFoam and interIsoFoam the interPhase transport model
+    // (from v2012).
+    if (!io::esiSince(2012) || (app != "interFoam" && app != "interIsoFoam") ||
         (typeid(*this) != typeid(InterSolver) && typeid(*this) != typeid(InterIsoSolver)))
         return;
     const std::string d = turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");

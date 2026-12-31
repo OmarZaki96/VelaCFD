@@ -422,7 +422,9 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
             }
         }
     }
-    if (io::v2412Dialect()) buildAmi();
+    // cyclicAMI point patches count as coupled from v2012
+    // (cyclicAMIPointPatchField::coupled).
+    if (io::esiSince(2012)) buildAmi();
     // Inverse-distance weights; those of shared points are normalised by
     // the sum over all processors.
     pointOffsets_.assign(sz(nPoints) + 1, 0);
@@ -462,12 +464,12 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
         }
     }
 
-    // v2412 (volPointInterpolation::makeWeights): with separated coupled
+    // From v2012 (volPointInterpolation::makeWeights): with separated coupled
     // patches (any coupled point patch but processor), every boundary
     // point's value is divided by the interpolation of one there (the
     // normalised weights summed, synchronised and added across the
     // separated patches, like the values).
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2012)) {
         bool separated = false;
         for (const Patch& p : mesh.patches)
             separated = separated || (isCoupledPatchType(p.type) && p.type != "processor");

@@ -2625,7 +2625,9 @@ void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
 }
 
 bool TwoPhaseEulerSolver::k2412() const {
-    return (reacting_ && !io::foundationDialect() && io::v2412Dialect()) || of13_;
+    // v2106 MovingPhaseModel::correctKinematics updates K in place
+    // (K_.ref() = 0.5 magSqr(U)) instead of clearing it.
+    return (reacting_ && io::esiSince(2106)) || of13_;
 }
 
 void TwoPhaseEulerSolver::createK2412(int i) {
@@ -3053,14 +3055,14 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             log_ << an << " volume fraction = " << num(s[0] / s[1]) << "  Min(" << an << ") = " << num(mn) << "  Max("
                  << an << ") = " << num(mx) << "\n";
         }
-        // alpha1 within [0, 1] (v2412 reactingTwoPhaseEulerFoam: [SMALL,
-        // 1 - SMALL]), alpha2 = 1 - alpha1.
+        // alpha1 within [0, 1] (reactingTwoPhaseEulerFoam from v2012's
+        // twoPhaseSystem::solve: [SMALL, 1 - SMALL]), alpha2 = 1 - alpha1.
         {
             const SW a = wr(alpha1);
             const SP a1 = rd(alpha1);
             Array<scalar> tb(ctx.nBoundaryFaces());
             const SW o = {alpha2.internal().data(), tb.data()};
-            const scalar lo = reacting_ && io::v2412Dialect() ? kSmallValue : scalar(0);
+            const scalar lo = reacting_ && io::esiSince(2012) ? kSmallValue : scalar(0);
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool b) {
                     a(k, b) = minS(maxS(a(k, b), lo), scalar(1) - lo);
@@ -3709,15 +3711,16 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const scalar* dk = divK.internal().data();
             const scalar* dpp = divP.internal().data();
             const scalar* p = pStatic_->internal().data();
-            // p ddt(alpha1) in both phases' equations (as OpenFOAM v1912's
-            // twoPhaseEulerFoam); reactingEulerFoam and v2412's
-            // twoPhaseEulerFoam use the phase's own.
-            const bool ownAlpha = reacting_ || (!io::foundationDialect() && io::v2412Dialect());
+            // p ddt(alpha1) in both phases' equations (as OpenFOAM's
+            // twoPhaseEulerFoam EEqns.H up to v2406); reactingEulerFoam and
+            // v2412's twoPhaseEulerFoam use the phase's own.
+            const bool ownAlpha = reacting_ || io::esiSince(2412);
             const Phase& pw = ownAlpha ? ph : phases_[0];
             const scalar* b1 = pw.alpha->internal().data();
             const scalar* b10 = pw.alpha0.data();
             const scalar pwL = reacting_ ? ph.pressureWorkAlphaLimit : scalar(0);
-            const bool pw2412 = reacting_ && !io::foundationDialect() && io::v2412Dialect();
+            // v2106 AnisothermalPhaseModel::heEqn: (ddt(alpha) - contErr/rho) p.
+            const bool pw2412 = reacting_ && io::esiSince(2106);
             // Enthalpy: - alpha dpdt. reactingEulerFoam: when the phase's
             // thermo has dpdt (filtered in the same way); twoPhaseEulerFoam
             // shares one dpdt field, computed when either thermo has dpdt.

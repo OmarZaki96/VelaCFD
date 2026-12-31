@@ -4270,3 +4270,10 @@ title = "Heat-transfer rules of ESI releases v2006-v2406 from the release that c
 shard = "heat-b"
 script = "tests/heatTransfer/esi_release_heat_rules_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "esiReleaseMultiphase"
+title = "Multiphase cases from ESI releases v2006-v2406 get each v2412 rule from its own release (reactingTwoPhaseEuler v2106, twoPhaseEuler v2406, interFoam CrankNicolson v2212, condensatingVessel v2212, alpha_0 write v2012)"
+shard = "heat-b"
+script = "tests/multiphase/esi_release_multiphase_validation.sh"
+estimate = 3
