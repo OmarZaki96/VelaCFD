@@ -237,8 +237,11 @@ uninterrupted one)
   cuts it (in a small rotor case, nut up to 3e-4 relative after one step).
   Serial runs, and laminar, VoF and cavitation split runs, match. Workaround:
   run such cases serially.
-- Stops, not wrong: Lagrangian clouds stop on meshes with plain cyclic
-  patches, and `DPMFoam` refuses them.
+- Cloud solvers other than `icoUncoupledKinematicParcelFoam` and `DPMFoam`
+  stop when a parcel reaches a cyclic patch. In a decomposed run they leave
+  a parcel's velocity unturned when it crosses a rotational cyclic between
+  processors (a reacting sector case was 1e-2 m off). `DPMFoam` refuses
+  plain cyclic patches.
 
 ## Known issues in 0.12.0
 
