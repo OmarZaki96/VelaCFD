@@ -240,6 +240,11 @@ uninterrupted one)
   cases with MRF zones add an energy term OpenFOAM only has from v2406
   (temperatures can be far off). fireFoam and the parcel solvers with MRF ask
   for a `div(phiMRF,p)` scheme they don't use.
+- extrudeMesh: on v1912 to v2606 cases, a wedge extrusion of a patch that does
+  not lie on a plane through the origin gives a wrongly placed mesh.
+- createBaffles: on v1912 to v2606 cases with `internalFacesOnly false`, the
+  boundary faces of a turned-round faceZone go to the master patch instead of
+  the slave patch.
 - Premixed flames: XiFoam (v1912 to v2606) applies an fvOptions energy source
   with the wrong sign; in XiFoam and OpenFOAM 13 XiFluid, limitTemperature and
   fixedTemperatureConstraint have no effect. OpenFOAM 13 XiFluid ignores a
