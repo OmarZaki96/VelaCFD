@@ -1239,8 +1239,10 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
     // OpenFOAM v2412 (ZoneMesh): the zone names as header meta data, each
     // zone right after the bracket, entries in keyword columns, empty lists
     // typed.
-    const bool esi2412 = !foundation && esiVersion() >= 2412;
-    if (esi2412 && !zones.empty()) {
+    // (The zone dictionaries in this form from v2112, the names as meta
+    // data from v2106.)
+    const bool esi2412 = !foundation && esiSince(2112);
+    if (!foundation && esiSince(2106) && !zones.empty()) {
         // (v2606 drops the list size and starts the first zone on its own line.)
         const bool esi2606 = esiVersion() >= 2606;
         std::string meta = "    meta\n    {\n        names           " +
