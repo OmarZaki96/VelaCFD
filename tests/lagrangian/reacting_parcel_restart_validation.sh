@@ -20,6 +20,9 @@
 #      constructors (only injectedParticle(Distribution)Injection keep the
 #      file's), so it is ignored: VelaCFD must match, parcel nParticle
 #      included. Must-fail control: massTotal doubled must NOT match.
+#   6. A subnormal parcel value: the first parcel's U z component in the
+#      0.005 cloud files becomes 2e-323 (OpenFOAM writes such values, binary
+#      or ascii). OpenFOAM and VelaCFD both restart from it and must match.
 #
 # Usage: source <OpenFOAM v1912>/etc/bashrc;
 #        tests/lagrangian/reacting_parcel_restart_validation.sh <build-dir> [work-dir]
@@ -144,5 +147,26 @@ if checkLate "$WORK/lateOf" "$WORK/late"; then cat "$WORK/late/compare.txt"; ech
 else cat "$WORK/late/compare.txt"; echo "FAIL injection after a restart (saved volumeTotal)"; fail=1; fi
 if checkLate "$WORK/lateOf" "$WORK/lateControl"; then echo "FAIL must-fail control (massTotal doubled) matched"; fail=1
 else echo "PASS must-fail control (massTotal doubled differs)"; fi
+
+for k in subOf sub; do
+    rm -rf "${WORK:?}/$k"
+    cp -r "$WORK/half" "$WORK/$k"
+    restartAt "$WORK/$k"
+    python3 - "$WORK/$k/0.005/lagrangian/reactingCloud1/U" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+h = s.index("}", s.index("FoamFile"))
+m = re.compile(r"\(\s*(\S+)\s+(\S+)\s+(\S+)\s*\)").search(s, h)
+assert m, "no parcel velocity in " + p
+s = s[: m.start(3)] + "2e-323" + s[m.end(3):]
+open(p, "w").write(s)
+PY
+done
+grep -q "2e-323" "$WORK/sub/0.005/lagrangian/reactingCloud1/U" || { echo "subnormal edit failed"; exit 1; }
+of "$WORK/subOf" log.run
+vela "$WORK/sub" log.vela
+if check sub "$WORK/subOf" "$WORK/sub"; then cat "$WORK/sub/compare.txt"; echo "PASS restart from a subnormal parcel value"
+else cat "$WORK/sub/compare.txt"; echo "FAIL restart from a subnormal parcel value"; fail=1; fi
 
 if [ "$fail" = 0 ]; then echo "== reactingParcelFoam restart validation: PASS"; else echo "== reactingParcelFoam restart validation: FAIL"; exit 1; fi

@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -107,9 +108,11 @@ struct Cursor {
     }
     double scalar() {
         const std::string w = word();
-        std::size_t used = 0;
-        const double v = std::stod(w, &used);
-        if (used != w.size()) fail("bad number '" + w + "'");
+        // strtod, not std::stod: a subnormal value (OpenFOAM writes e.g.
+        // 2e-323) is a valid number, std::stod throws out_of_range on it.
+        char* end = nullptr;
+        const double v = std::strtod(w.c_str(), &end);
+        if (w.empty() || end != w.c_str() + w.size()) fail("bad number '" + w + "'");
         return v;
     }
     const char* raw(std::size_t n) {

@@ -1,0 +1,1 @@
+- Cloud restarts no longer stop with a bare "stod" error on parcel files holding subnormal numbers (OpenFOAM writes values such as `2e-323`, in binary or ascii files, e.g. pitzDailyWithSprinklers after its injection starts). The cloud readers now read them as OpenFOAM does.

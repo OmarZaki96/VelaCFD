@@ -111,7 +111,7 @@ std::vector<double> readNumbers(const std::string& path, label n, int width) {
         const std::string& t = tok[i++];
         if (t == "(" || t == ")") continue;
         if (t == "}") break;
-        item.push_back(std::stod(t));
+        item.push_back(readOfScalar(t));
         if (static_cast<int>(item.size()) == width) {
             if (uniform) {
                 for (label k = 0; k < n; ++k) out.insert(out.end(), item.begin(), item.end());
@@ -140,7 +140,7 @@ std::vector<std::vector<double>> readFieldField(const std::string& path, label n
             ++i;
             std::vector<double> item;
             while (tok.at(i) != "}") {
-                if (tok[i] != "(" && tok[i] != ")") item.push_back(std::stod(tok[i]));
+                if (tok[i] != "(" && tok[i] != ")") item.push_back(readOfScalar(tok[i]));
                 ++i;
             }
             ++i;
@@ -148,7 +148,7 @@ std::vector<std::vector<double>> readFieldField(const std::string& path, label n
         } else {
             if (tok.at(i++) != "(") throw bad();
             while (static_cast<long>(v.size()) < m * width) {
-                if (tok.at(i) != "(" && tok[i] != ")") v.push_back(std::stod(tok[i]));
+                if (tok.at(i) != "(" && tok[i] != ")") v.push_back(readOfScalar(tok[i]));
                 ++i;
             }
             while (tok.at(i) == ")" && width > 1 && i + 1 < tok.size() && tok[i + 1] == ")") ++i;
@@ -178,7 +178,7 @@ std::vector<Vec3> readVectorList(const std::string& path) {
             } else if (t == ")") {
                 if (--depth == 0) break;
             } else {
-                v.push_back(std::stod(t));
+                v.push_back(readOfScalar(t));
             }
         }
         if (v.size() % 3 != 0) throw std::runtime_error(path + ": cannot read the list of vectors");
@@ -11464,7 +11464,7 @@ void KinematicCloud::writeCollectors(double time) {
     // ParticleCollector::write.
     const int prec = case_.control().writePrecision;
     const std::string tn = io::timeName(time, case_.control());
-    const auto stored = [prec](double v) { return std::stod(fmt(v, prec)); };
+    const auto stored = [prec](double v) { return std::strtod(fmt(v, prec).c_str(), nullptr); };
     for (ParticleCollectorFn& f : collectors_) {
         const double elapsed = time - f.timeOld;
         f.totalTime += elapsed;
