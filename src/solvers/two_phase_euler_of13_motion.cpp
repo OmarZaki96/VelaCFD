@@ -33,7 +33,7 @@ bool movingWallType(const fv::PatchField<Vec3>& pf) {
 
 // What the moving-mesh steps have been validated with (mixerVessel2D:
 // isothermal or thermal phases, laminar or with phase turbulence models,
-// solid-body motion, non-conformal couples).
+// lift and wall lubrication, solid-body motion, non-conformal couples).
 bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     auto no = [&why](const std::string& w) {
         why = "a moving mesh with " + w;
@@ -52,9 +52,6 @@ bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
         if (ph.stationary) return no("stationary phases");
         if (ph.iate || ph.velocityGroup) return no("IATE or velocity-group diameters");
     }
-    for (const MPair& pr : mpairs_)
-        for (int k = 0; k < 2; ++k)
-            if (pr.lift[k].present || pr.wallLub[k].present) return no("lift or wall lubrication");
     return true;
 }
 
@@ -208,12 +205,20 @@ void TwoPhaseEulerSolver::of13MoveMesh(bool finalIter) {
     // The phases' wall distances (wallDist, nearWallDist) follow the moved
     // mesh, as the single-phase model's do.
     // (Control: VELA_EULER_STATIC_WALLDIST=1 keeps the start's distances.)
-    if (std::getenv("VELA_EULER_STATIC_WALLDIST") == nullptr)
+    if (std::getenv("VELA_EULER_STATIC_WALLDIST") == nullptr) {
         for (Phase& ph : phases_)
             if (ph.turbulence) {
                 ph.turbulence->setMovedPolyMesh(movedMesh_.get());
                 ph.turbulence->meshMoved();
             }
+        // So does the wall lubrication's (wallDist::New(mesh), deleted when
+        // the mesh moves).
+        if (yWall_) {
+            yWall_.reset();
+            nWall_.reset();
+            ensureWallDistance();
+        }
+    }
     // motionCorrector: buoyancy.moveMesh (gh, ghf from the moved centres).
     makeGh(false);
     const fv::FvView v = ctx.view();
