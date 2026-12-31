@@ -70,7 +70,10 @@ VelocityFilmShellPatchField::VelocityFilmShellPatchField(const FvContext& ctx, l
     if (!spec.dict) throw std::runtime_error(s_->where + ": no dictionary");
     s_->zeroWallVelocity = spec.dict->getOrDefault<bool>("zeroWallVelocity", true);
     s_->region = spec.dict->getOrDefault<std::string>("region", "");
-    shellGroups()[{&ctx_, s_->region}][patchi_] = this;
+    // The first such patch field of a patch stays its region's member: a
+    // restart's old level (U_0, read for backward) builds another one, which
+    // would otherwise replace it and, when dropped, leave the patch out.
+    shellGroups()[{&ctx_, s_->region}].emplace(patchi_, this);
 }
 
 VelocityFilmShellPatchField::~VelocityFilmShellPatchField() {

@@ -2616,6 +2616,13 @@ script = "tests/film/film_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412AreaFilmRestart"
+title = "v2412 area film (velocityFilmShell, pitzDailyWithSprinklers) restarted with backward time stepping against OpenFOAM v2412's restart"
+shard = "multiphase-b"
+script = "tests/film/v2412_area_film_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412HotBoxesFilm"
 title = "v2412 hotBoxes (cloud landing on a two-patch thermoSingleLayer film; splash absorption energy) serial and on 2 processors against stored v2412 results"
 shard = "multiphase-b"

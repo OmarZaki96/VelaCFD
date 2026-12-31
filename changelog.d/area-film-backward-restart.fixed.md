@@ -1,0 +1,1 @@
+- v2412 cases with an area film (`velocityFilmShell` walls) restarted with backward time stepping no longer stop with "the finite-area mesh has faces on a patch that is not a velocityFilmShell": reading `U_0` dropped the wall from its film region.
