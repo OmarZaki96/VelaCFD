@@ -108,10 +108,10 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
             ph.alpha0B = ph.alpha->boundary().clone();
             ph.hasAlpha0 = true;
         }
-        // clip(0, 1), boundary values included (v2412:
-        // clamp_range(SMALL, 1 - SMALL)).
+        // clip(0, 1), boundary values included (ESI since v2012:
+        // clip(SMALL, 1 - SMALL)).
         const SW a = wr(*ph.alpha);
-        const scalar lo = io::v2412Dialect() ? kSmallValue : scalar(0);
+        const scalar lo = io::esiSince(2012) ? kSmallValue : scalar(0);
         cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), lo), scalar(1) - lo); });
     }
     (void)nb;

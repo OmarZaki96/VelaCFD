@@ -501,7 +501,10 @@ TrackMeshView TrackMesh::view() const {
     }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
-    v.v2412 = io::v2412Dialect();
+    // ESI's tracking since v2012 (behind/nBehind, no negative-space
+    // factor); locate perturbs its displacement by VSMALL since v2106.
+    v.v2412 = io::esiSince(2012);
+    v.locateVSmall = io::esiSince(2106);
     return v;
 }
 
@@ -544,7 +547,10 @@ TrackMeshView TrackMesh::hostView() const {
     }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
-    v.v2412 = io::v2412Dialect();
+    // ESI's tracking since v2012 (behind/nBehind, no negative-space
+    // factor); locate perturbs its displacement by VSMALL since v2106.
+    v.v2412 = io::esiSince(2012);
+    v.locateVSmall = io::esiSince(2106);
     return v;
 }
 
