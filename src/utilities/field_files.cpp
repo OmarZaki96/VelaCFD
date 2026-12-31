@@ -4201,7 +4201,8 @@ bool readVolFieldValues(const std::string& path, const PolyMesh& mesh, const std
                 io::refuse(tool, where + ": " + t + " with initABL true");
             v = f.patchValues(q, static_cast<std::size_t>(mp.size));
         } else {
-            v = patchValueOnRead(f, q, mp, mesh.owner, out.cells, libs, wo, where, tool);
+            // (setExprFields and setExprBoundaryFields link genericPatchFields)
+            v = patchValueOnRead(f, q, mp, mesh.owner, out.cells, libs, wo, where, tool, true);
         }
         out.patches.push_back(std::move(v));
     }
