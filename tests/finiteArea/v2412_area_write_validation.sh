@@ -20,7 +20,12 @@
 #
 # Must-fail control: the inlet Cs is 1.001 instead of 1.
 #
-# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
+# v2306 leg: the same case with a v2306 banner against OpenFOAM v2306's
+# output (data/v2306AreaWrite): the area mesh is "faMesh" (named after its
+# region from v2406), ascii by default (binary from v2312), and the state
+# file's types are unquoted (quoted from v2406).
+#
+# MAKE_REFERENCE=1 (or 2306) with OpenFOAM v2412 (v2306) sourced rewrites the stored reference
 # (the meshes are made by the given VelaCFD build in both runs).
 #
 # Usage: tests/finiteArea/v2412_area_write_validation.sh <build-dir> [work-dir]
@@ -45,39 +50,44 @@ for d in "${PLANE_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/s
 done
 [ -n "$TUT" ] || { echo "the planeTransport tutorial was not found (set PLANE_TUTORIALS)"; exit 1; }
 
-makeCase() {  # dir inlet-Cs
+makeCase() {  # dir inlet-Cs [release]
     rm -rf "${1:?}"
     cp -r "$TUT" "$1"
     chmod -R u+w "$1"
     rm -rf "$1"/log.* "$1/constant/polyMesh"
-    # v2412 layout: the area mesh dictionaries in system/finite-area.
-    mkdir -p "$1/system/finite-area"
-    mv "$1/constant/faMesh/faMeshDefinition" "$1/system/faSchemes" "$1/system/faSolution" "$1/system/finite-area/"
-    rm -rf "$1/constant/faMesh"
-    mkdir -p "$1/0/finite-area"
-    mv "$1/0/Cs" "$1/0/Us" "$1/0/finite-area/"
-    python3 - "$1" "$2" <<'PY'
+    # v2412 layout: the area mesh dictionaries in system/finite-area (v2306
+    # reads only v1912's).
+    local fa=""
+    if [ "${3:-2412}" != 2306 ]; then
+        fa=finite-area/
+        mkdir -p "$1/system/finite-area"
+        mv "$1/constant/faMesh/faMeshDefinition" "$1/system/faSchemes" "$1/system/faSolution" "$1/system/finite-area/"
+        rm -rf "$1/constant/faMesh"
+        mkdir -p "$1/0/finite-area"
+        mv "$1/0/Cs" "$1/0/Us" "$1/0/finite-area/"
+    fi
+    python3 - "$1" "$2" "${3:-2412}" "$fa" <<'PY'
 import re, sys
-case, cs = sys.argv[1], sys.argv[2]
+case, cs, rel, fa = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 p = case + '/system/controlDict'
 s = open(p).read()
-s = s.replace('Version:  v1912', 'Version:  v2412')
+s = s.replace('Version:  v1912', 'Version:  v' + rel)
 for k, v in (('endTime', '0.3'), ('writeControl', 'timeStep'), ('writeInterval', '1')):
     s, n = re.subn(r'\n%s\s+[^;]*;' % k, '\n%s %s;' % (k, v), s)
     if n != 1:
         sys.exit('controlDict: no ' + k)
 s += '\nwritePrecision 15;\n'
 open(p, 'w').write(s)
-p = case + '/system/finite-area/faSolution'
+p = case + '/system/' + fa + 'faSolution'
 t = open(p).read()
 t = re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-15;', t)
 t = re.sub(r'relTol\s+[^;]*;', 'relTol 0;', t)
 open(p, 'w').write(t)
-p = case + '/0/finite-area/Cs'
+p = case + '/0/' + fa + 'Cs'
 s = open(p).read()
 s, n = re.subn(r'(type fixedValue;\s*value uniform )1;', r'\g<1>%s;' % cs, s)
 if n != 1:
-    sys.exit('0/finite-area/Cs: no fixedValue inlet')
+    sys.exit(p + ': no fixedValue inlet')
 open(p, 'w').write(s)
 PY
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1) ||
@@ -125,10 +135,11 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
-    command -v surfactantFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+REF2306="$HERE/data/v2306AreaWrite"
+if [ "${MAKE_REFERENCE:-0}" = 1 ] || [ "${MAKE_REFERENCE:-0}" = 2306 ]; then
+    command -v surfactantFoam >/dev/null || { echo "OpenFOAM is not sourced"; exit 1; }
     c="$WORK/of"
-    makeCase "$c" 1
+    if [ "$MAKE_REFERENCE" = 2306 ]; then REF=$REF2306; makeCase "$c" 1 2306; else makeCase "$c" 1; fi
     (cd "$c" && surfactantFoam > log.run 2>&1) || { echo "OpenFOAM failed in $c"; tail -20 "$c/log.run"; exit 1; }
     rm -rf "${REF:?}"
     mkdir -p "$REF"
@@ -159,5 +170,17 @@ c="$WORK/control"
 makeCase "$c" 1.001
 run "$c"
 if compare "$r" "$c/postProcessing/areaWrite"; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
+
+echo "== v2306 areaWrite ensight output"
+r6="$WORK/reference2306"
+rm -rf "${r6:?}"
+mkdir -p "$r6"
+gunzip -c "$REF2306/areaWrite.tar.gz" | (cd "$r6" && tar -xf -)
+c="$WORK/case2306"
+makeCase "$c" 1 2306
+run "$c"
+compare "$r6" "$c/postProcessing/areaWrite" || fail=1
+echo "== must-fail control: the v2412 case against v2306's output"
+if compare "$r6" "$WORK/case/postProcessing/areaWrite"; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
 
 [ $fail = 0 ] && echo "v2412_area_write_validation: PASS" || { echo "v2412_area_write_validation: FAIL"; exit 1; }

@@ -122,7 +122,8 @@ void markTree(const io::Entry& e) {
 
 namespace {
 // The area mesh's name: v1912 "faMesh", v2412 the region "region0".
-std::string areaMeshName() { return !io::foundationDialect() && io::esiVersion() >= 2412 ? "region0" : "faMesh"; }
+// (the area mesh is named after its region from v2406)
+std::string areaMeshName() { return io::esiSince(2406) ? "region0" : "faMesh"; }
 
 }  // namespace
 
@@ -295,7 +296,8 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
         if (format == "ensight") {
             item->ensight = true;
             // v1912's ensight writer defaults to ascii, v2412's to binary.
-            const std::string def = io::v2412Dialect() ? "binary" : "ascii";
+            // (binary from v2312's ensightSurfaceWriter)
+            const std::string def = io::esiSince(2312) ? "binary" : "ascii";
             const std::string f = opts ? opts->getOrDefault<std::string>("format", def) : def;
             if (f != "ascii" && f != "binary")
                 io::refuse(app, d.path() + ": ensight format " + f + " (ascii or binary)");
@@ -629,10 +631,13 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
 
         // fieldsDict (v2412: the writer's state file, times first, quoted
         // types, no names)
-        if (io::v2412Dialect()) {
-            std::string s = "// State file for writer output\n\n";
+        // (the writer cache from v2012: "surface writer" in its comment
+        // until v2112, times at 16 digits from v2312, quoted types from v2406)
+        if (io::esiSince(2012)) {
+            std::string s = io::esiSince(2206) ? "// State file for writer output\n\n"
+                                               : "// State file for surface writer output\n\n";
             s += pad("times") + std::to_string(it.times.size()) + " (";
-            for (double t : it.times) s += " " + num(t, P);
+            for (double t : it.times) s += " " + num(t, io::esiSince(2312) ? 16 : P);
             s += " );\n\n";
             std::string g;
             long long ng = 0;
@@ -642,8 +647,11 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
                     ++ng;
                 }
             s += pad("geometry") + std::to_string(ng) + " (" + g + " );\n\nfields\n{\n";
+            const std::string q = io::esiSince(2406) ? "\"" : "";
             for (const auto& [name, type] : it.fieldTypes)
-                s += "    " + name + "\n    {\n        " + pad("type") + "\"" + type + "\";\n    }\n";
+                s += "    " + name + "\n    {\n        " + pad("type") + q + type + q + ";\n" +
+                     (ensightVarName(name) != name ? "        " + pad("name") + ensightVarName(name) + ";\n" : "") +
+                     "    }\n";
             s += "}\n\n// End\n";
             std::ofstream os(dir / "fieldsDict");
             os << s;
