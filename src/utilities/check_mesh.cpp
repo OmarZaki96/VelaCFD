@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -68,6 +69,90 @@ std::string vecText(const Vec3& v) {
     os.precision(std::cout.precision());
     os << '(' << v.x << ' ' << v.y << ' ' << v.z << ')';
     return os.str();
+}
+
+// Processor faces of a per-processor run (checkMesh -parallel): the cell
+// across each face on the neighbouring processor, its centre and volume,
+// read from that processor's mesh (OpenFOAM's swapBoundaryCellPositions and
+// swapBoundaryCellList). `available` is false without processor faces, or
+// when the neighbouring processor directories cannot be found.
+struct ProcessorNeighbours {
+    bool available = false;
+    std::vector<char> has, master;  // per boundary face; master: myProcNo < neighbProcNo
+    std::vector<Vec3> cc;
+    std::vector<double> vol;
+};
+
+ProcessorNeighbours processorNeighbours(const PolyMesh& mesh, const io::MeshExtras& extras, const std::string& pmDir,
+                                        const std::string& pointsDir) {
+    ProcessorNeighbours r;
+    const label nInt = mesh.nInternalFaces();
+    const std::size_t nBnd = static_cast<std::size_t>(mesh.nFaces() - nInt);
+    bool anyFaces = false;
+    for (const Patch& p : mesh.patches) anyFaces = anyFaces || (p.type == "processor" && p.size > 0);
+    if (!anyFaces) return r;
+    std::error_code ec;
+    const fs::path real = fs::canonical(pmDir, ec);
+    if (ec) return r;
+    const fs::path realPoints = fs::canonical(pointsDir, ec);
+    if (ec) return r;
+    r.has.assign(nBnd, 0);
+    r.master.assign(nBnd, 0);
+    r.cc.assign(nBnd, Vec3{});
+    r.vol.assign(nBnd, 0.0);
+    struct Other {
+        PolyMesh mesh;
+        io::MeshExtras extras;
+        MeshGeometry geo;
+    };
+    std::map<int, std::unique_ptr<Other>> others;
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        const Patch& p = mesh.patches[i];
+        if (p.type != "processor" || p.size == 0) continue;
+        const io::Dictionary& d = extras.patches.at(i).dict;
+        const int my = static_cast<int>(d.get<label>("myProcNo"));
+        const int nbr = static_cast<int>(d.get<label>("neighbProcNo"));
+        // <root>/processor<my>/<instance>/polyMesh -> processor<nbr>.
+        fs::path procDir = real;
+        while (!procDir.empty() && procDir != procDir.root_path() &&
+               procDir.filename() != "processor" + std::to_string(my))
+            procDir = procDir.parent_path();
+        if (procDir.filename() != "processor" + std::to_string(my)) return ProcessorNeighbours{};
+        const fs::path nbrDir = procDir.parent_path() / ("processor" + std::to_string(nbr));
+        const fs::path nbrMesh = nbrDir / fs::relative(real, procDir);
+        const fs::path nbrPoints = nbrDir / fs::relative(realPoints, procDir);
+        if (!fs::is_directory(nbrMesh, ec)) return ProcessorNeighbours{};
+        std::unique_ptr<Other>& o = others[nbr];
+        if (!o) {
+            o = std::make_unique<Other>();
+            o->mesh = io::readPolyMesh(nbrMesh.string(), &o->extras, false);
+            if (nbrPoints != nbrMesh) {
+                const fs::path pf = fs::exists(nbrPoints / "points") ? nbrPoints / "points" : nbrPoints / "points.gz";
+                o->mesh.points = io::readPoints(pf.string());
+            }
+            o->geo = computeGeometry(o->mesh);
+        }
+        const Patch* q = nullptr;
+        for (std::size_t j = 0; j < o->mesh.patches.size(); ++j) {
+            const Patch& c = o->mesh.patches[j];
+            if (c.type != "processor") continue;
+            const io::Dictionary& cd = o->extras.patches.at(j).dict;
+            if (cd.get<label>("myProcNo") == nbr && cd.get<label>("neighbProcNo") == my) q = &c;
+        }
+        if (!q || q->size != p.size)
+            throw std::runtime_error("checkMesh -parallel: processor patch " + p.name +
+                                     " has no matching patch on processor " + std::to_string(nbr));
+        for (label k = 0; k < p.size; ++k) {
+            const std::size_t b = static_cast<std::size_t>(p.start + k - nInt);
+            const label c = o->mesh.owner[q->start + k];
+            r.has[b] = 1;
+            r.master[b] = my < nbr;
+            r.cc[b] = o->geo.cellCentres[c];
+            r.vol[b] = o->geo.cellVolumes[c];
+        }
+    }
+    r.available = true;
+    return r;
 }
 
 // Table columns. OpenFOAM pads to the width, left-aligned, until the
@@ -106,6 +191,7 @@ label setTableSize(const std::string& name) {
         {"oneInternalFaceCells", {'c', 0}},
         {"twoInternalFacesCells", {'c', 0}},
         {"underdeterminedCells", {'c', 0}},
+        {"cellDeterminant", {'c', 0}},  // (v2606's name)
         {"concaveCells", {'c', 0}},
         {"multiZoneCells", {'c', 0}},
         {"nonClosedCells", {'c', 1}},
@@ -115,6 +201,7 @@ label setTableSize(const std::string& name) {
         {"edgeFaces", {'f', 0}},
         {"lowWeightFaces", {'f', 0}},
         {"lowVolRatioFaces", {'f', 0}},
+        {"faceVolumeRatio", {'f', 0}},  // (v2606's name)
         {"multiZoneFaces", {'f', 0}},
         {"zeroAreaFaces", {'f', 1}},
         {"nonOrthoFaces", {'f', 1}},
@@ -294,11 +381,190 @@ void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::str
     if (!g_writeSets.empty()) writeSetSurface(cls, name, v);
 }
 
+// checkMesh -parallel on one processor mesh: OpenFOAM's parallel surface
+// check sums each edge's faces over the processors (syncEdgeList): over the
+// edges coupled through processor patches, a processor face's edges matched
+// with those of the same face on the neighbour processor (and on through
+// further processors). The other processors' faces of each surface (a patch
+// by name, "\".*\"" for all non-processor boundary faces, a faceZone by name)
+// at this processor's coupled edges, read from their meshes. Also the number
+// of regions of the whole mesh (cells joined across processor faces too).
+struct ProcessorEdges {
+    std::map<std::pair<label, label>, std::map<std::string, int>>
+        othersAt;  // this mesh's coupled edge -> surface -> faces elsewhere
+    label nRegions = 0;
+    int extra(const std::string& surface, label a, label b) const {
+        if (a > b) std::swap(a, b);
+        const auto k = othersAt.find({a, b});
+        if (k == othersAt.end()) return 0;
+        const auto s = k->second.find(surface);
+        return s == k->second.end() ? 0 : s->second;
+    }
+};
+
+bool isProcessorType(const std::string& t) { return t == "processor" || t == "processorCyclic"; }
+
+ProcessorEdges processorEdges(const PolyMesh& mesh, const io::MeshExtras& extras, const std::string& pmDir,
+                              const std::string& pointsDir) {
+    ProcessorEdges r;
+    int my = -1;
+    for (std::size_t i = 0; i < mesh.patches.size() && my < 0; ++i)
+        if (isProcessorType(mesh.patches[i].type))
+            my = static_cast<int>(extras.patches.at(i).dict.get<label>("myProcNo"));
+    std::error_code ec;
+    const fs::path real = fs::canonical(pmDir, ec);
+    const fs::path realPoints = fs::canonical(pointsDir, ec);
+    fs::path procDir = real;
+    while (!procDir.empty() && procDir != procDir.root_path() && procDir.filename() != "processor" + std::to_string(my))
+        procDir = procDir.parent_path();
+    if (my < 0 || ec || procDir.filename() != "processor" + std::to_string(my))
+        io::refuse("checkMesh", "-parallel: the other processors' meshes were not found");
+    // Every processor's mesh (this one's as given).
+    std::vector<PolyMesh> meshes;
+    std::vector<io::MeshExtras> ex;
+    for (int q = 0;; ++q) {
+        const fs::path qDir = procDir.parent_path() / ("processor" + std::to_string(q));
+        if (!fs::is_directory(qDir, ec)) break;
+        if (q == my) {
+            meshes.push_back(mesh);
+            ex.push_back(extras);
+            continue;
+        }
+        const fs::path qMesh = qDir / fs::relative(real, procDir), qPoints = qDir / fs::relative(realPoints, procDir);
+        io::MeshExtras qx;
+        PolyMesh m = io::readPolyMesh(qMesh.string(), &qx, false);
+        if (qPoints != qMesh)
+            m.points =
+                io::readPoints((fs::exists(qPoints / "points") ? qPoints / "points" : qPoints / "points.gz").string());
+        meshes.push_back(std::move(m));
+        ex.push_back(std::move(qx));
+    }
+    const int nProcs = static_cast<int>(meshes.size());
+    if (my >= nProcs) io::refuse("checkMesh", "-parallel: the other processors' meshes were not found");
+    // Nodes: (processor, edge) for the edges of processor faces.
+    std::vector<std::map<std::pair<label, label>, label>> node(static_cast<std::size_t>(nProcs));
+    std::vector<label> parent;
+    auto nodeOf = [&](int q, label a, label b) {
+        if (a > b) std::swap(a, b);
+        const auto [it, added] = node[q].emplace(std::make_pair(a, b), static_cast<label>(parent.size()));
+        if (added) parent.push_back(it->second);
+        return it->second;
+    };
+    auto find = [&](label x) {
+        while (parent[x] != x) x = parent[x] = parent[parent[x]];
+        return x;
+    };
+    // Cells of all processors, for the regions.
+    std::vector<label> cellOffset(static_cast<std::size_t>(nProcs) + 1, 0);
+    for (int q = 0; q < nProcs; ++q) cellOffset[q + 1] = cellOffset[q] + meshes[q].nCells;
+    std::vector<label> cellParent(static_cast<std::size_t>(cellOffset[nProcs]));
+    std::iota(cellParent.begin(), cellParent.end(), 0);
+    auto findCell = [&](label x) {
+        while (cellParent[x] != x) x = cellParent[x] = cellParent[cellParent[x]];
+        return x;
+    };
+    for (int q = 0; q < nProcs; ++q)
+        for (label f = 0; f < meshes[q].nInternalFaces(); ++f)
+            cellParent[findCell(cellOffset[q] + meshes[q].owner[f])] = findCell(cellOffset[q] + meshes[q].neighbour[f]);
+    for (int q = 0; q < nProcs; ++q) {
+        const PolyMesh& m = meshes[q];
+        for (std::size_t i = 0; i < m.patches.size(); ++i) {
+            const Patch& p = m.patches[i];
+            if (!isProcessorType(p.type)) continue;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = m.face(f);
+                const label n = m.faceSize(f);
+                for (label k = 0; k < n; ++k) nodeOf(q, v[k], v[(k + 1) % n]);
+            }
+            // Each processor pair once, from the lower processor's side.
+            const io::Dictionary& d = ex[q].patches.at(i).dict;
+            const int nbr = static_cast<int>(d.get<label>("neighbProcNo"));
+            if (nbr <= q || nbr >= nProcs) continue;
+            const PolyMesh& nm = meshes[nbr];
+            const Patch* np = nullptr;
+            for (std::size_t j = 0; j < nm.patches.size() && !np; ++j) {
+                if (nm.patches[j].type != p.type) continue;
+                const io::Dictionary& nd = ex[nbr].patches.at(j).dict;
+                if (nd.get<label>("neighbProcNo") != q) continue;
+                const std::string ref = d.found("referPatch") ? d.get<std::string>("referPatch") : "";
+                const std::string nref = nd.found("referPatch") ? nd.get<std::string>("referPatch") : "";
+                if (ref == nref) np = &nm.patches[j];
+            }
+            if (!np || np->size != p.size)
+                io::refuse("checkMesh", "-parallel: processor patch " + p.name + " has no matching neighbour patch");
+            for (label i2 = 0; i2 < p.size; ++i2) {
+                const label f = p.start + i2, g = np->start + i2;
+                cellParent[findCell(cellOffset[q] + m.owner[f])] = findCell(cellOffset[nbr] + nm.owner[g]);
+                const label* v = m.face(f);
+                const label* w = nm.face(g);
+                const label n = m.faceSize(f);
+                if (nm.faceSize(g) != n)
+                    io::refuse("checkMesh", "-parallel: processor faces of " + p.name + " do not match");
+                // The neighbour's copy of each point: the nearest of its face's points.
+                std::vector<label> match(static_cast<std::size_t>(n));
+                for (label k = 0; k < n; ++k) {
+                    double best = -1;
+                    for (label l = 0; l < n; ++l) {
+                        const Vec3 dv = m.points[v[k]] - nm.points[w[l]];
+                        const double d2 = dv.x * dv.x + dv.y * dv.y + dv.z * dv.z;
+                        if (best < 0 || d2 < best) {
+                            best = d2;
+                            match[k] = w[l];
+                        }
+                    }
+                }
+                for (label k = 0; k < n; ++k) {
+                    const label x = find(nodeOf(q, v[k], v[(k + 1) % n]));
+                    const label y = find(nodeOf(nbr, match[k], match[(k + 1) % n]));
+                    parent[x] = y;
+                }
+            }
+        }
+    }
+    {
+        std::set<label> roots;
+        for (label c = 0; c < cellOffset[nProcs]; ++c) roots.insert(findCell(c));
+        r.nRegions = static_cast<label>(roots.size());
+    }
+    // Faces of each surface at the coupled edges of the other processors.
+    std::map<label, std::map<std::string, int>> total;
+    for (int q = 0; q < nProcs; ++q) {
+        if (q == my) continue;
+        const PolyMesh& m = meshes[q];
+        auto addFace = [&](const std::string& surface, label f) {
+            const label* v = m.face(f);
+            const label n = m.faceSize(f);
+            for (label k = 0; k < n; ++k) {
+                const label a = std::min(v[k], v[(k + 1) % n]), b = std::max(v[k], v[(k + 1) % n]);
+                const auto it = node[q].find({a, b});
+                if (it != node[q].end()) ++total[find(it->second)][surface];
+            }
+        };
+        for (const Patch& p : m.patches) {
+            if (isProcessorType(p.type)) continue;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                addFace("patch " + p.name, f);
+                addFace("\".*\"", f);
+            }
+        }
+        for (const auto& z : ex[q].faceZones)
+            for (label f : z.labels) addFace("zone " + z.name, f);
+    }
+    for (const auto& [e, id] : node[my]) {
+        const auto t = total.find(find(id));
+        if (t != total.end()) r.othersAt[e] = t->second;
+    }
+    return r;
+}
+
 // Topology of a set of faces as a surface: "ok (closed|non-closed singly
 // connected)", or "multiply connected (shared edge|shared point)" with the
-// points concerned.
+// points concerned. On a processor mesh (procEdges given) as OpenFOAM's
+// parallel check: each edge's faces summed over the processors (the
+// surface's faces on the others named `surface`), no point check.
 std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& faces, std::set<label>& badPoints,
-                            label* nBadEdges = nullptr) {
+                            label* nBadEdges = nullptr, const ProcessorEdges* procEdges = nullptr,
+                            const std::string& surface = "") {
     if (faces.empty()) return "ok (empty)";
     std::map<std::pair<label, label>, int> edges;
     for (label f : faces) {
@@ -311,7 +577,8 @@ std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& face
         }
     }
     bool open = false;
-    for (const auto& [e, c] : edges) {
+    for (const auto& [e, c0] : edges) {
+        const int c = c0 + (procEdges ? procEdges->extra(surface, e.first, e.second) : 0);
         if (c > 2) {
             badPoints.insert(e.first);
             badPoints.insert(e.second);
@@ -320,6 +587,7 @@ std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& face
         if (c == 1) open = true;
     }
     if (!badPoints.empty()) return "multiply connected (shared edge)";
+    if (procEdges) return open ? "ok (non-closed singly connected)" : "ok (closed singly connected)";
     // OpenFOAM checks points only on a closed surface.
     if (open) return "ok (non-closed singly connected)";
     // Each point's faces must form one fan joined by edges.
@@ -420,6 +688,90 @@ std::vector<label> nonManifoldInsertOrder(const PolyMesh& mesh, const std::vecto
                 out.push_back(e.second);
             }
         }
+    }
+    return out;
+}
+
+// The same on a processor mesh (checkMesh -parallel): OpenFOAM's parallel
+// check walks the patch's edges in PrimitivePatch order (internal edges as
+// above, then the edges with one face, face by face) and inserts the points
+// of each edge with more than two faces over all processors, as the mesh
+// edge has them (the orientation of the lowest mesh face with the edge).
+std::vector<label> nonManifoldInsertOrderParallel(const PolyMesh& mesh, const std::vector<label>& faces,
+                                                  const std::vector<bool>* flip, const ProcessorEdges& procEdges,
+                                                  const std::string& surface) {
+    const std::size_t nF = faces.size();
+    std::vector<std::vector<label>> lf(nF);
+    for (std::size_t i = 0; i < nF; ++i) {
+        const label* v = mesh.face(faces[i]);
+        lf[i].assign(v, v + mesh.faceSize(faces[i]));
+        if (flip && (*flip)[i]) std::reverse(lf[i].begin() + 1, lf[i].end());
+    }
+    std::map<label, std::vector<std::size_t>> pointFaces;
+    for (std::size_t i = 0; i < nF; ++i)
+        for (label p : lf[i]) pointFaces[p].push_back(i);
+    for (auto& [p, l] : pointFaces) l.erase(std::unique(l.begin(), l.end()), l.end());
+    std::vector<std::vector<char>> assigned(nF);
+    for (std::size_t i = 0; i < nF; ++i) assigned[i].assign(lf[i].size(), 0);
+    auto edgeAt = [&](std::size_t fi, std::size_t k) {
+        const auto& f = lf[fi];
+        return std::make_pair(f[k], f[(k + 1) % f.size()]);
+    };
+    auto same = [](std::pair<label, label> a, std::pair<label, label> b) {
+        return (a.first == b.first && a.second == b.second) || (a.first == b.second && a.second == b.first);
+    };
+    std::vector<std::pair<std::pair<label, label>, int>> ordered;  // (edge, local faces)
+    for (std::size_t fi = 0; fi < nF; ++fi) {
+        struct Cand {
+            std::size_t edge;
+            std::vector<std::pair<std::size_t, std::size_t>> nbrs;
+        };
+        std::vector<Cand> cands;
+        for (std::size_t k = 0; k < lf[fi].size(); ++k) {
+            if (assigned[fi][k]) continue;
+            const auto e = edgeAt(fi, k);
+            Cand c{k, {}};
+            for (std::size_t nb : pointFaces[e.first]) {
+                if (nb <= fi) continue;
+                for (std::size_t j = 0; j < lf[nb].size(); ++j)
+                    if (same(edgeAt(nb, j), e)) c.nbrs.emplace_back(nb, j);
+            }
+            if (!c.nbrs.empty()) cands.push_back(std::move(c));
+        }
+        std::stable_sort(cands.begin(), cands.end(),
+                         [](const Cand& a, const Cand& b) { return a.nbrs[0].first < b.nbrs[0].first; });
+        for (const Cand& c : cands) {
+            assigned[fi][c.edge] = 1;
+            for (const auto& [nb, j] : c.nbrs) assigned[nb][j] = 1;
+            ordered.push_back({edgeAt(fi, c.edge), static_cast<int>(c.nbrs.size()) + 1});
+        }
+    }
+    for (std::size_t fi = 0; fi < nF; ++fi)
+        for (std::size_t k = 0; k < lf[fi].size(); ++k)
+            if (!assigned[fi][k]) ordered.push_back({edgeAt(fi, k), 1});
+    std::map<std::pair<label, label>, std::pair<label, label>> orient;  // (min, max) -> mesh edge
+    for (const auto& [e, c] : ordered)
+        if (c + procEdges.extra(surface, e.first, e.second) > 2)
+            orient[{std::min(e.first, e.second), std::max(e.first, e.second)}] = {-1, -1};
+    std::size_t left = orient.size();
+    for (label f = 0; f < mesh.nFaces() && left > 0; ++f) {
+        const label* v = mesh.face(f);
+        const label n = mesh.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            const label a = v[k], b = v[(k + 1) % n];
+            const auto it = orient.find({std::min(a, b), std::max(a, b)});
+            if (it != orient.end() && it->second.first < 0) {
+                it->second = {a, b};
+                --left;
+            }
+        }
+    }
+    std::vector<label> out;
+    for (const auto& [e, c] : ordered) {
+        if (c + procEdges.extra(surface, e.first, e.second) <= 2) continue;
+        const auto& m = orient[{std::min(e.first, e.second), std::max(e.first, e.second)}];
+        out.push_back(m.first);
+        out.push_back(m.second);
     }
     return out;
 }
@@ -729,7 +1081,7 @@ const std::vector<std::string>& qualityFieldNames() {
 // value) or zeroGradient (type only).
 void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io::MeshExtras& extras,
                         const std::string& caseDir, const std::string& timeName, const std::set<std::string>& fields,
-                        const QualityData& q, const io::WriteOptions& wo, bool esi24) {
+                        const QualityData& q, const io::WriteOptions& wo, bool esi24, bool faceFields) {
     std::cout << "\nWriting fields with mesh quality parameters\n";
     static const std::set<std::string> typeOnly = {"empty", "symmetry", "symmetryPlane",
                                                    "wedge", "cyclic",   "cyclicSlip"};
@@ -767,7 +1119,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
     };
     const auto write = [&](const char* cls, const std::string& name, const char* dims,
                            const std::vector<double>& internal, Bnd bnd, const std::vector<double>& faces, double value,
-                           const char* message) {
+                           const char* message, bool quoted = false) {
         std::string s = io::fileHeader(cls, (g_region.empty() ? timeName : timeName + "/" + g_region), name, wo);
         s += std::string("dimensions      ") + dims + (esi24 ? ";\n\n" : ";\n\n\n");
         s += "internalField   " + valueText(internal) + "\nboundaryField\n{\n";
@@ -797,8 +1149,11 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
             s += "    }\n";
         }
         s += "}\n" + io::fileFooter();
-        io::writeFileContents((fs::path(caseDir) / timeName / (g_region.empty() ? fs::path(name) : fs::path(g_region) / name)).string(), s, wo.compress);
-        std::cout << "    " << message << name << "\n";
+        io::writeFileContents(
+            (fs::path(caseDir) / timeName / (g_region.empty() ? fs::path(name) : fs::path(g_region) / name)).string(),
+            s, wo.compress);
+        // (A fileName prints quoted.)
+        std::cout << "    " << message << (quoted ? "\"" + name + "\"" : name) << "\n";
     };
     const auto maxOver = [&](const std::vector<double>& faces) {
         std::vector<double> c(static_cast<std::size_t>(nCells), -1e15);
@@ -814,12 +1169,23 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
     };
     const std::string dimless = "[0 0 0 0 0 0 0]";
     constexpr double kRootVSmall = 1e-150, kVSmall = 1e-300, kGreat = 1e15;
+    // -writeAllSurfaceFields (v2606): the face values behind a cell field as
+    // a surfaceScalarField face_<name> (internal faces; the patches
+    // calculated 0, constraint patches their own type).
+    const auto writeFace = [&](const std::string& name, const std::vector<double>& faces) {
+        if (!faceFields) return;
+        std::vector<double> v(static_cast<std::size_t>(nFaces), 0.0);
+        std::copy(faces.begin(), faces.begin() + nInt, v.begin());
+        write("surfaceScalarField", "face_" + name, dimless.c_str(), std::vector<double>(v.begin(), v.begin() + nInt),
+              Bnd::surfaceFaces, v, 0, "Writing face data to ", true);
+    };
 
     for (const std::string& name : qualityFieldNames()) {
         if (!fields.count(name)) continue;
         if (name == "nonOrthoAngle") {
             write("volScalarField", name, dimless.c_str(), maxOver(q.faceAngle), Bnd::calculatedFaces, q.faceAngle, 0,
                   "Writing non-orthogonality (angle) to ");
+            writeFace(name, q.faceAngle);
         } else if (name == "faceWeight") {
             // surfaceInterpolation::makeWeights; 1 on uncoupled boundary faces.
             std::vector<double> w(static_cast<std::size_t>(nFaces), 1.0);
@@ -833,17 +1199,27 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
                 const double dOwn = std::abs(dot(sf, cf - co)), dNei = std::abs(dot(sf, cn - cf));
                 w[static_cast<std::size_t>(f)] = dNei / (dOwn + dNei);
             }
-            // minFaceToCell (surface field): internal faces, then patch faces.
+            // minFaceToCell (surface field): internal faces, then patch faces
+            // (v2606 takes the larger value on patch faces).
+            const bool maxOnPatches = !io::foundationDialect() && io::esiVersion() >= 2606;
             std::vector<double> c(static_cast<std::size_t>(nCells), kGreat);
             for (label f = 0; f < nFaces; ++f) {
-                c[mesh.owner[f]] = std::min(c[mesh.owner[f]], w[static_cast<std::size_t>(f)]);
-                if (f < nInt) c[mesh.neighbour[f]] = std::min(c[mesh.neighbour[f]], w[static_cast<std::size_t>(f)]);
+                const double wf = w[static_cast<std::size_t>(f)];
+                if (f >= nInt && maxOnPatches) {
+                    if (mesh.patches[static_cast<std::size_t>(mesh.whichPatch(f))].type == "empty") continue;
+                    c[mesh.owner[f]] = std::max(c[mesh.owner[f]], wf);
+                    continue;
+                }
+                c[mesh.owner[f]] = std::min(c[mesh.owner[f]], wf);
+                if (f < nInt) c[mesh.neighbour[f]] = std::min(c[mesh.neighbour[f]], wf);
             }
             write("volScalarField", name, dimless.c_str(), c, Bnd::patchTypeFaces, w, 0,
                   "Writing face interpolation weights (0..0.5) to ");
+            writeFace(name, w);
         } else if (name == "skewness") {
             write("volScalarField", name, dimless.c_str(), maxOver(q.faceSkew), Bnd::calculatedFaces, q.faceSkew, 0,
                   "Writing face skewness to ");
+            writeFace(name, q.faceSkew);
         } else if (name == "cellDeterminant") {
             // primitiveMeshTools::cellDeterminant over internal and coupled faces.
             int nDims = 0, twoD = -1;
@@ -933,6 +1309,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
             }
             write("volScalarField", name, dimless.c_str(), minOver(r), Bnd::calculatedFaces, r, 0,
                   "Writing cell volume ratio to ");
+            writeFace(name, r);
         } else if (name == "minTetVolume") {
             std::vector<double> v(static_cast<std::size_t>(nCells), kGreat);
             for (label f = 0; f < nFaces; ++f) {
@@ -982,18 +1359,26 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
                 return -((1.0 / 3.0) * dot(area, apex - centre));
             };
             std::vector<double> v(static_cast<std::size_t>(nCells), kGreat);
+            std::vector<double> facePyr(static_cast<std::size_t>(nInt));
             for (label f = 0; f < nInt; ++f) {
-                v[mesh.owner[f]] = std::min(v[mesh.owner[f]], pyr(f, geo.cellCentres[mesh.owner[f]]));
-                v[mesh.neighbour[f]] = std::min(v[mesh.neighbour[f]], -pyr(f, geo.cellCentres[mesh.neighbour[f]]));
+                const double po = pyr(f, geo.cellCentres[mesh.owner[f]]);
+                const double pn = -pyr(f, geo.cellCentres[mesh.neighbour[f]]);
+                v[mesh.owner[f]] = std::min(v[mesh.owner[f]], po);
+                v[mesh.neighbour[f]] = std::min(v[mesh.neighbour[f]], pn);
+                facePyr[static_cast<std::size_t>(f)] = std::min(pn, po);
             }
+            // (v2606 takes each patch face's own pyramid.)
+            const bool ownFace = !io::foundationDialect() && io::esiVersion() >= 2606;
             for (const Patch& p : mesh.patches) {
                 if (p.type == "empty") continue;  // emptyFvPatch has no faces
                 for (label i = 0; i < p.size; ++i) {
                     const label c = mesh.owner[p.start + i];
-                    v[c] = std::min(v[c], pyr(p.start, geo.cellCentres[mesh.owner[p.start]]));
+                    const label f = ownFace ? p.start + i : p.start;
+                    v[c] = std::min(v[c], pyr(f, geo.cellCentres[mesh.owner[f]]));
                 }
             }
             write("volScalarField", name, dimless.c_str(), v, Bnd::zeroGradient, {}, 0, "Writing minPyrVolume to ");
+            writeFace(name, facePyr);
         } else if (name == "cellRegion") {
             std::vector<label> parent(static_cast<std::size_t>(nCells));
             std::iota(parent.begin(), parent.end(), 0);
@@ -1248,6 +1633,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
     std::set<std::string> fields;
     bool writeAll = false, latestTime = false, noZero = false;
+    bool writeSurface = false;  // -writeAllSurfaceFields (v2606)
     std::string timeArg;
     // OpenFOAM v2412 getAllRegionOptions: -allRegions, -regions, -region.
     std::string regionArg, regionsArg;
@@ -1282,6 +1668,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 }
             } else if (s == "-writeAllFields") {
                 writeAll = true;
+            } else if (s == "-writeAllSurfaceFields") {
+                writeSurface = true;
             } else if (s == "-time" && i + 1 < argv.size()) {
                 timeArg = argv[++i];
             } else if (s == "-latestTime") {
@@ -1306,14 +1694,18 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 g_skewThreshold = std::stod(argv[++i]);
             } else if (s == "-writeSets" && i + 1 < argv.size()) {
                 g_writeSets = argv[++i];
-            } else if (s == "-writeSets" || s == "-writeFields" ||
-                       s == "-writeAllSurfaceFields") {
+            } else if (s == "-writeSets" || s == "-writeFields") {
                 io::refuse("checkMesh", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela checkMesh -help)");
             }
         }
         const io::ControlDict control = io::readControlDict(caseDir);
+        if (writeSurface && (io::foundationDialect() || io::esiVersion() < 2606))
+            io::refuse("checkMesh", "-writeAllSurfaceFields outside OpenFOAM v2606 cases");
+        if (writeSurface && !writeAll && fields.empty())
+            throw std::runtime_error(
+                "Option 'writeAllSurfaceFields' only valid in combination with 'writeFields' or 'writeAllFields'");
         // Like OpenFOAM, numbers are printed with the case's writePrecision.
         struct PrecisionGuard {
             std::streamsize old = std::cout.precision();
@@ -1419,6 +1811,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         const std::string t0 = times.front();
         // OpenFOAM v2412 lists the options under "Check mesh...".
         const bool esi24 = io::esiVersion() >= 2412;
+        const bool esi26 = !io::foundationDialect() && io::esiVersion() >= 2606;  // (v2606 set names)
         g_esi24 = esi24;
         const bool of13 = io::foundationDialect();
         if (!g_writeSets.empty() && (!esi24 || of13))
@@ -1441,6 +1834,27 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             // v2412 names the region only in "Mesh stats <region>".
             const std::string& r1 = regions.front();
             std::cout << "Create mesh " << (r1.empty() || esi24 ? "" : r1 + " ") << "for time = " << t0 << "\n";
+        }
+        // A cyclicACMI couple builds its AMI (and logs it) with its patch,
+        // as the mesh is read.
+        bool anyAcmi = false;
+        for (const std::string& r : regions) {
+            region = r;
+            for (const io::PatchInfo& p : io::readBoundary(instancesAt(t0).first))
+                anyAcmi = anyAcmi || (p.type == "cyclicACMI" && p.dict.getOrDefault<int64_t>("nFaces", 0) > 0);
+        }
+        if (anyAcmi) {
+            if (!esi24) io::refuse("checkMesh", "cyclicACMI patches on an OpenFOAM v1912 case");
+            if (regions.size() > 1) io::refuse("checkMesh", "cyclicACMI patches with several regions");
+            region = regions.front();
+            io::MeshExtras ex;
+            const auto [pmDir0, pointsDir0] = instancesAt(t0);
+            if (pointsDir0 != pmDir0) io::refuse("checkMesh", "cyclicACMI patches with moved points");
+            PolyMesh m0 = io::readPolyMesh(pmDir0, &ex, false);
+            std::vector<const io::Dictionary*> dicts;
+            for (const io::PatchInfo& info : ex.patches) dicts.push_back(&info.dict);
+            readPatchCouplings(m0, dicts);
+            logAllAmiCreation(m0, computeGeometry(m0), "checkMesh", true);
         }
         if (esi24) printSolverSyntaxUpgrades(caseDir);
         std::cout << "\n";
@@ -1483,6 +1897,25 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             for (std::size_t ri = 0; ri < regions.size(); ++ri) {
                 region = regions[ri];
                 g_region = region;
+                // fvSchemes geometry other than basic (v2006 and later)
+                // changes the face and cell centres the checks use.
+                std::optional<std::pair<double, double>> geometryAspect;
+                if (const fs::path schemes = fs::path(caseDir) / "system" / region / "fvSchemes";
+                    !io::foundationDialect() && io::esiVersion() >= 2006 && fs::exists(schemes)) {
+                    io::ParseOptions po;
+                    po.caseDir = caseDir;
+                    const io::Dictionary d = io::readDictionary(schemes.string(), po);
+                    if (const io::Dictionary* g = d.findDict("geometry")) {
+                        const std::string type = g->getOrDefault<std::string>("type", "basic");
+                        if (type == "highAspectRatio") {
+                            geometryAspect = {g->get<double>("minAspect"), g->get<double>("maxAspect")};
+                            if (geometryAspect->second < geometryAspect->first || geometryAspect->first < 0)
+                                io::refuse("checkMesh", "fvSchemes geometry highAspectRatio: illegal aspect ratios");
+                        } else if (type != "basic") {
+                            io::refuse("checkMesh", "fvSchemes geometry type " + type + " (fvGeometryScheme)");
+                        }
+                    }
+                }
                 if (!geometryOnly && regions.size() == 1) {
                     // polyMesh::readUpdate warns when the patches (names, types) change.
                     std::vector<std::pair<std::string, std::string>> now;
@@ -1537,11 +1970,13 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 }
                 const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces(),
                             nPoints = mesh.nPoints();
-                // OpenFOAM builds the ACMI interpolation (and logs it) and scales the
-                // coupled face areas by their coverage.
-                for (const Patch& p : mesh.patches)
-                    if (p.type == "cyclicACMI" && p.size > 0)
-                        io::refuse("checkMesh", "cyclicACMI patch " + p.name + " (OpenFOAM scales its face areas)");
+                // OpenFOAM scales the cyclicACMI face areas by their coverage
+                // (and the blockage faces by the rest): the geometry does.
+                if (anyAcmi) {
+                    std::vector<const io::Dictionary*> dicts;
+                    for (const io::PatchInfo& info : extras.patches) dicts.push_back(&info.dict);
+                    readPatchCouplings(mesh, dicts);
+                }
                 g_nCells = nCells;
                 g_nFaces = nFaces;
                 g_nPoints = nPoints;
@@ -1671,6 +2106,14 @@ int runCheckMesh(const std::vector<std::string>& argv) {
 
                 // ------------------------------------------------------- topology
                 int failed = 0;
+                // A processor mesh (checkMesh -parallel): OpenFOAM's parallel
+                // topology check, processor patches left out.
+                label nNonProc = nFaces;
+                for (const Patch& p : mesh.patches)
+                    if (isProcessorType(p.type)) nNonProc = std::min(nNonProc, p.start);
+                const bool decomposed = nNonProc < nFaces;
+                const ProcessorEdges procEdges =
+                    decomposed ? processorEdges(mesh, extras, pmDir, pointsDir) : ProcessorEdges{};
             // -noTopology: the topology pass still runs (its results feed
             // the geometry checks) but prints, writes and counts nothing.
             std::ostringstream noTopoOut;
@@ -1738,27 +2181,69 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     }
                 }
                 {
+                    // primitiveMesh::checkUpperTriangular: internal faces with
+                    // owner >= neighbour, then per cell (its faces in cells()
+                    // order: owned, then neighbour faces) the faces to higher
+                    // cells sorted by that cell: a face out of order is an
+                    // error; two faces to the same cell go to the set too
+                    // ("multiple inbetween faces"), without an error.
+                    std::vector<label> seq;
                     std::set<label> bad;
+                    auto ins = [&](label f) {
+                        if (bad.insert(f).second) seq.push_back(f);
+                    };
+                    bool hasError = false;
+                    label nMultiple = 0;
+                    for (label f = 0; f < nInt; ++f)
+                        if (mesh.owner[f] >= mesh.neighbour[f]) {
+                            hasError = true;
+                            ins(f);
+                        }
+                    std::vector<std::vector<label>> ofCells(static_cast<std::size_t>(nCells));
+                    for (label f = 0; f < nFaces; ++f) ofCells[mesh.owner[f]].push_back(f);
+                    for (label f = 0; f < nInt; ++f) ofCells[mesh.neighbour[f]].push_back(f);
+                    constexpr label labelMax = std::numeric_limits<label>::max();
                     for (label c = 0; c < nCells; ++c) {
-                        std::vector<std::pair<label, label>> nb;  // (neighbour, face)
-                        for (label f : cellFaces[c]) {
-                            if (f >= nInt) continue;
-                            const label o = mesh.owner[f] == c ? mesh.neighbour[f] : mesh.owner[f];
-                            if (o > c) nb.push_back({o, f});
+                        const std::vector<label>& cf = ofCells[static_cast<std::size_t>(c)];
+                        if (cf.empty()) continue;
+                        std::vector<std::pair<label, label>> nb;  // (neighbour or labelMax, face)
+                        for (label f : cf) {
+                            label o = labelMax;
+                            if (f < nInt) {
+                                const label x = mesh.neighbour[f] == c ? mesh.owner[f] : mesh.neighbour[f];
+                                if (c < x) o = x;
+                            }
+                            nb.push_back({o, f});
                         }
                         std::stable_sort(nb.begin(), nb.end(),
                                          [](const auto& a, const auto& b) { return a.first < b.first; });
-                        for (std::size_t i = 1; i < nb.size(); ++i)
-                            if (nb[i].second < nb[i - 1].second) bad.insert(nb[i].second);
+                        bool multiple = false;
+                        for (std::size_t i = 1; i < nb.size(); ++i) {
+                            if (nb[i].first == labelMax) break;
+                            if (nb[i].first == nb[i - 1].first) {
+                                multiple = true;
+                                ins(nb[i - 1].second);
+                                ins(nb[i].second);
+                            } else if (nb[i].second < nb[i - 1].second) {
+                                hasError = true;
+                                ins(nb[i].second);
+                            }
+                        }
+                        if (multiple) ++nMultiple;
                     }
-                    if (bad.empty()) {
+                    if (nMultiple > 0)
+                        std::cout << "  <<Found " << nMultiple
+                                  << " neighbouring cells with multiple inbetween faces.\n";
+                    if (!hasError)
                         std::cout << "    Upper triangular ordering OK.\n";
-                    } else {
-                        std::cout << " ***Faces not in upper triangular order.\n  <<Writing " << bad.size()
-                                  << " unordered faces to set upperTriangularFace\n";
-                        writeSet(setsDir, "faceSet", "upperTriangularFace", bad);
-                        ++failed;
+                    else
+                        std::cout << " ***Faces not in upper triangular order.\n";
+                    if (!bad.empty()) {
+                        std::cout << "  <<Writing " << bad.size() << " unordered faces to set upperTriangularFace\n";
+                        writeSetInOrder(setsDir, "faceSet", "upperTriangularFace",
+                                        setOrder(seq, setTableSize("upperTriangularFace")));
                     }
+                    if (hasError) ++failed;
                 }
                 {
                     bool ok = true;
@@ -1942,6 +2427,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     for (label f = 0; f < nInt; ++f) parent[find(mesh.owner[f])] = find(mesh.neighbour[f]);
                     std::set<label> roots;
                     for (label c = 0; c < nCells; ++c) roots.insert(find(c));
+                    // A processor mesh: the regions of the whole mesh.
+                    if (decomposed && procEdges.nRegions > 1)
+                        io::refuse("checkMesh", "-parallel on a mesh of more than one region");
+                    if (decomposed) roots = {0};
                     if (roots.size() <= 1) {
                         std::cout << "    Number of regions: " << roots.size() << " (OK).\n";
                     } else {
@@ -2051,7 +2540,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 std::set<label> nonManifold;
                 // v2412: the set's labels in insertion order (hash-table order on write).
                 std::vector<label> nonManifoldOrder;
+                const ProcessorEdges* procEdgesP = decomposed ? &procEdges : nullptr;
                 for (const Patch& p : mesh.patches) {
+                    if (p.type == "processor" || p.type == "processorCyclic") continue;
                     std::vector<label> faces(static_cast<std::size_t>(p.size));
                     std::iota(faces.begin(), faces.end(), p.start);
                     std::set<label> pts, bad;
@@ -2065,23 +2556,26 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                               << (basicOnly ? std::string() : pad(parallelTopology(mesh, faces), 34)) << "\n";
                     continue;
                 }
-                    const std::string topo = surfaceTopology(mesh, faces, bad);
+                    const std::string topo = surfaceTopology(mesh, faces, bad, nullptr, procEdgesP, "patch " + p.name);
                     nonManifold.insert(bad.begin(), bad.end());
                     if (!bad.empty())
-                        for (label q : nonManifoldInsertOrder(mesh, faces, nullptr)) nonManifoldOrder.push_back(q);
+                        for (label q : decomposed ? nonManifoldInsertOrderParallel(mesh, faces, nullptr, procEdges,
+                                                                                   "patch " + p.name)
+                                                  : nonManifoldInsertOrder(mesh, faces, nullptr))
+                            nonManifoldOrder.push_back(q);
                     std::cout << "    " << pad(p.name, 20) << pad(std::to_string(p.size), 9)
                               << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
                 }
                 if (esi24) {
                     // v2412: all boundary faces as one surface, "\".*\"".
-                    std::vector<label> faces(static_cast<std::size_t>(nFaces - nInt));
+                    std::vector<label> faces(static_cast<std::size_t>(nNonProc - nInt));
                     std::iota(faces.begin(), faces.end(), nInt);
                     std::set<label> pts, bad;
                     for (label f : faces)
                         for (label k = 0; k < mesh.faceSize(f); ++k) pts.insert(mesh.face(f)[k]);
                     label nBadEdges = 0;
-                const std::string topo =
-                    par.on ? parallelTopology(mesh, faces) : surfaceTopology(mesh, faces, bad, &nBadEdges);
+                    const std::string topo = par.on ? parallelTopology(mesh, faces)
+                                                    : surfaceTopology(mesh, faces, bad, &nBadEdges, procEdgesP, "\".*\"");
                     std::cout << "    " << pad("\".*\"", 20) << pad(std::to_string(faces.size()), 9)
                           << pad(std::to_string(par.on ? par.boundaryPoints : static_cast<long>(pts.size())), 9)
                           << pad(topo, 34) << bbText(pts) << "\n\n";
@@ -2107,12 +2601,16 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         std::set<label> pts, bad;
                         for (label f : z.labels)
                             for (label k = 0; k < mesh.faceSize(f); ++k) pts.insert(mesh.face(f)[k]);
-                        const std::string topo = surfaceTopology(mesh, z.labels, bad);
+                        const std::string topo =
+                            surfaceTopology(mesh, z.labels, bad, nullptr, procEdgesP, "zone " + z.name);
                         allBad.insert(bad.begin(), bad.end());
                         if (!bad.empty()) {
                             std::vector<bool> fl(z.labels.size(), false);
                             for (std::size_t i = 0; i < z.flipMap.size() && i < fl.size(); ++i) fl[i] = z.flipMap[i];
-                            for (label q : nonManifoldInsertOrder(mesh, z.labels, &fl)) nonManifoldOrder.push_back(q);
+                            for (label q : decomposed ? nonManifoldInsertOrderParallel(mesh, z.labels, &fl, procEdges,
+                                                                                       "zone " + z.name)
+                                                      : nonManifoldInsertOrder(mesh, z.labels, &fl))
+                                nonManifoldOrder.push_back(q);
                         }
                         std::cout << "    " << pad(z.name, 20) << pad(std::to_string(z.labels.size()), 9)
                                   << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
@@ -2141,9 +2639,13 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                                     setOrder(seq, setTableSize("nonManifoldPoints")));
                 }
 
-                const MeshGeometry geo = computeGeometry(mesh);
-            if (of13) {
-            } else if (std::cout << "\nChecking basic cellZone addressing...\n", extras.cellZones.empty()) {
+                MeshGeometry geo = computeGeometry(mesh);
+                if (geometryAspect)
+                    quality::highAspectRatioGeometry(mesh, geo, static_cast<scalar>(geometryAspect->first),
+                                                     static_cast<scalar>(geometryAspect->second), "checkMesh");
+                const ProcessorNeighbours procNbr = processorNeighbours(mesh, extras, pmDir, pointsDir);
+                if (of13) {
+                } else if (std::cout << "\nChecking basic cellZone addressing...\n", extras.cellZones.empty()) {
                     std::cout << "    No cellZones found.\n";
                 } else {
                     std::cout << "    " << pad("CellZone", 20) << pad("Cells", 13) << pad("Points", 13)
@@ -2518,6 +3020,12 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
+                if (procNbr.available)
+                    for (label f = nInt; f < nFaces; ++f) {
+                        const std::size_t b = static_cast<std::size_t>(f - nInt);
+                        if (procNbr.has[b])
+                            orthoFace(f, procNbr.cc[b] - geo.cellCentres[mesh.owner[f]], procNbr.master[b]);
+                    }
                 if (nSummed > 0) {
                     auto deg = [](double c) { return std::acos(std::clamp(c, -1.0, 1.0)) * 180.0 / M_PI; };
                     std::cout << "    Mesh non-orthogonality Max: " << deg(minDDotS)
@@ -2573,6 +3081,15 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 std::vector<Vec3> nbrDelta(nBnd);
                 std::vector<char> coupled(nBnd, 0), slave(nBnd, 0);
                 std::vector<label> nbrCell(nBnd, -1);
+                std::vector<double> nbrVol(nBnd, 0.0);  // (processor faces; cyclics: nbrCell's)
+                if (procNbr.available)
+                    for (std::size_t b = 0; b < nBnd; ++b)
+                        if (procNbr.has[b]) {
+                            coupled[b] = 1;
+                            slave[b] = !procNbr.master[b];
+                            nbrDelta[b] = procNbr.cc[b] - geo.cellCentres[mesh.owner[nInt + static_cast<label>(b)]];
+                            nbrVol[b] = procNbr.vol[b];
+                        }
                 {
                     bool anyCyclic = false;
                     for (const Patch& p : mesh.patches) anyCyclic = anyCyclic || p.type == "cyclic";
@@ -2665,7 +3182,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
 
                 if (allGeometry) {
                     for (const Patch& p : mesh.patches)
-                        if (p.size > 0 && isCoupledType(p.type) && p.type != "cyclic" && p.type != "cyclicAMI")
+                        if (p.size > 0 && isCoupledType(p.type) && p.type != "cyclic" && p.type != "cyclicAMI" &&
+                            !(p.type == "processor" && procNbr.available))
                             io::refuse("checkMesh", "-allGeometry on a mesh with " + p.type + " patch " + p.name);
                     constexpr double kSmall = 1e-15, kVSmall = 1e-300, kRootVSmall = 1e-150;
                     // Face tets (polyMeshTetDecomposition::checkFaceTets, tol sqr(SMALL)).
@@ -2917,8 +3435,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         if (!bad.empty()) {
                             std::cout << " ***Cells with small determinant (< 0.001) found, number of cells: "
                                       << bad.size() << "\n  <<Writing " << bad.size()
-                                      << " under-determined cells to set underdeterminedCells\n";
-                            writeSet(setsDir, "cellSet", "underdeterminedCells", bad);
+                                      << " under-determined cells to set "
+                                      << (esi26 ? "cellDeterminant" : "underdeterminedCells") << "\n";
+                            writeSet(setsDir, "cellSet", esi26 ? "cellDeterminant" : "underdeterminedCells", bad);
                             ++failed;
                         } else {
                             std::cout << "    Cell determinant check OK.\n";
@@ -2971,12 +3490,14 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                             const Vec3 nCc =
                                 cpl ? geo.cellCentres[o] + nbrDelta[f - nInt] : geo.cellCentres[mesh.neighbour[f]];
                             const label nc = cpl ? nbrCell[f - nInt] : mesh.neighbour[f];
-                            if (nc < 0)
+                            const bool procFace = cpl && procNbr.available && procNbr.has[f - nInt];
+                            if (nc < 0 && !procFace)
                                 io::refuse("checkMesh", "-allGeometry: coupled face without a single cell across");
                             const double dOwn = std::abs(dot(fa, fc - geo.cellCentres[o]));
                             const double dNei = std::abs(dot(fa, nCc - fc));
                             const double w = std::min(dNei, dOwn) / (dNei + dOwn + kVSmall);
-                            const double vo = geo.cellVolumes[o], vn = geo.cellVolumes[nc];
+                            const double vo = geo.cellVolumes[o],
+                                         vn = procFace ? nbrVol[f - nInt] : geo.cellVolumes[nc];
                             const double r = std::min(vo, vn) / (std::max(vo, vn) + kVSmall);
                             if (w < 0.05) badW.insert(f);
                             if (r < 0.01) badR.insert(f);
@@ -3005,8 +3526,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         if (!badR.empty()) {
                             std::cout << " ***Faces with small volume ratio (< 0.01) found, number of faces: "
                                       << badR.size() << "\n  <<Writing " << badR.size()
-                                      << " faces with low volume ratio cells to set lowVolRatioFaces\n";
-                            writeSet(setsDir, "faceSet", "lowVolRatioFaces", badR);
+                                      << " faces with low volume ratio cells to set "
+                                      << (esi26 ? "faceVolumeRatio" : "lowVolRatioFaces") << "\n";
+                            writeSet(setsDir, "faceSet", esi26 ? "faceVolumeRatio" : "lowVolRatioFaces", badR);
                             ++failed;
                         } else {
                             std::cout << "    Face volume ratio check OK.\n";
@@ -3055,7 +3577,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     qd.nbrDelta = nbrDelta;
                     qd.nbrCell = nbrCell;
                     qd.geomD = geomD;
-                    writeQualityFields(mesh, geo, extras, caseDir, t, fields, qd, control.writeOptions(), esi24);
+                    writeQualityFields(mesh, geo, extras, caseDir, t, fields, qd, control.writeOptions(), esi24,
+                                       writeSurface);
                 }
                 std::cout << "\n";
             }

@@ -19,8 +19,9 @@
 # Must-fail control: liquid false in the first object must differ.
 #
 # MAKE_REFERENCE=1 (with INTERFOAM set to a command that runs OpenFOAM
-# v2412's interFoam in the current directory, default interFoam) rewrites the
-# stored reference. FOAM_TUTORIALS must point at the v1912 tutorials.
+# v2412's interFoam in the current directory, default interFoam, and
+# INTERFOAM_PAR to one that decomposes the case and runs it on 4
+# processors) rewrites the stored reference. FOAM_TUTORIALS must point at the v1912 tutorials.
 #
 # Usage: tests/functionObjects/interface_height_v2412_validation.sh <build-dir> [work-dir]
 
@@ -36,6 +37,7 @@ REF="$HERE/data/interfaceHeightV2412"
 FILES="ih1/0/height.dat ih1/0/position.dat ih2/0/height.dat ih2/0/position.dat"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
+MPIRUN=${MPIRUN:-mpirun --allow-run-as-root --oversubscribe}
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -106,15 +108,21 @@ PY
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     makeCase "$WORK/ref" true
     (cd "$WORK/ref" && ${INTERFOAM:-interFoam} > log.interFoam 2>&1) || { tail -20 "$WORK/ref/log.interFoam"; exit 1; }
+    makeCase "$WORK/refpar" true
+    (cd "$WORK/refpar" && ${INTERFOAM_PAR:?} > log.interFoam 2>&1) || { tail -20 "$WORK/refpar/log.interFoam"; exit 1; }
     rm -rf "${REF:?}"
-    for f in $FILES; do mkdir -p "$REF/$(dirname "$f")"; cp "$WORK/ref/postProcessing/$f" "$REF/$f"; done
+    for f in $FILES; do
+        mkdir -p "$REF/$(dirname "$f")" "$REF/par/$(dirname "$f")"
+        cp "$WORK/ref/postProcessing/$f" "$REF/$f"
+        cp "$WORK/refpar/postProcessing/$f" "$REF/par/$f"
+    done
     echo "reference written to $REF"
     exit 0
 fi
 
-# compare <case>: layout identical, numbers within 1e-10
+# compare <case> [reference]: layout identical, numbers within 1e-10
 compare() {
-    python3 - "$1/postProcessing" "$REF" $FILES <<'PY'
+    python3 - "$1/postProcessing" "${2:-$REF}" $FILES <<'PY'
 import re, sys
 got, ref = sys.argv[1:3]
 num = re.compile(r"-?\d+\.\d+e[+-]\d+")

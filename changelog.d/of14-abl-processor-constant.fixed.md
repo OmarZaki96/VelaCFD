@@ -1,1 +1,0 @@
-- OpenFOAM 14 atmospheric boundary layer conditions and field functions in a decomposed case read the case's `constant/atmosphericBoundaryLayerProperties`, as OpenFOAM does.

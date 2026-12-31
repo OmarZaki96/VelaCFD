@@ -1,2 +1,0 @@
-- `fieldAverage` `prime2Mean` rounds `sqr(x)` before the product with the weight, as OpenFOAM: the variances now match OpenFOAM's to the last bit (DMD of them amplified the difference).
-- `yPlus` stores its field and computes it at every execution, as OpenFOAM: later function objects read its current values.

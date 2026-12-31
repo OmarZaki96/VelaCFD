@@ -193,6 +193,7 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
         Patch q = *halves[h];
         q.start = starts[h];
         q.size = starts[h + 1] - starts[h];
+        if (h < 2) q.coupling.gatheredProcFaces = h ? out.facesB : out.facesA;
         if (h < 2 && q.coupling.amiPartnerGlobal) {
             // Split faces (v2412 createAMIFaces): the partners are already
             // numbered in the gathered neighbour half; the gathered

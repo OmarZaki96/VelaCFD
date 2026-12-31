@@ -404,16 +404,30 @@ OpenFOAM v1912 unless noted:
   `turbulentDigitalFilterInlet` follows v2412's rewrite. A virtual patch
   spans the inlet's bounding box in `n` (`ny nz`) rectangles, each face
   takes the area-weighted mean of the rectangles it overlaps (AMI weights,
-  `faceAreaWeightAMI` only), `L` is in time and lengths (divided by
+  `faceAreaWeightAMI`; `nearestFaceAMI` gives each face the rectangle
+  holding its projected centre, ties on a rectangle edge refused), `L` is in time and lengths (divided by
   `deltaT` and the rectangle sizes), `kernelType` is `Gaussian` or
   `exponential` and `fsm` switches on the forward-stepwise blend. `mean` and
   `R` are v2412 PatchFunction1 entries: a value, or `mappedFile` (fields in
   `constant/boundaryData/<patch>`, `mapMethod` nearest or planar,
-  `fieldTable`, times interpolated linearly). `turbulentDFSEMInlet` takes
+  `fieldTable`, times interpolated linearly). It also takes scalar fields:
+  `L` then holds one time and two plane scales, `R` is the variance (the
+  filtered noise is scaled by `sqrt(R)`) and the mean is added with no
+  flow-rate correction. `turbulentDFSEMInlet` takes
   `U`, `R` and `L` the same way, scaled by `Uref`/`Lref`, with v2412's eddy
   intensity `scale (10 v0)^m / sqrt(nEddy)`, its closed support and its
   draw order. Both seed their random generators from the clock, as v2412
-  does, so two runs differ unless `time()` is fixed. Serial runs only.
+  does, so two runs differ unless `time()` is fixed. Decomposed runs follow
+  v2412 in parallel (gate turbulentInflow2412Parallel): the digital
+  filter's random box is drawn on the master and is the same on every
+  processor, the bounding box, mean sizes and flow-rate sums are global (in
+  OpenFOAM's reduction order) and each processor maps its own faces;
+  `constant/boundaryData` is read from the case root. DFSEM draws each
+  eddy's inlet area on the master and seeds it on the processor that holds
+  that area, sums eddy counts and volumes over the processors and adds
+  every processor's eddies to each face. decomposePar writes both
+  conditions in v2412's form (non-default entries only, PatchFunction1s
+  as `mappedFile` with `<key>Coeffs` or `constant`).
   v2412's `vanDriest` delta takes y and y* from each cell's nearest wall
   face (no y+ cut-off in the wave), which these channel cases need.
 - `turbulentInlet` (scalars and vectors): once per time step each face
@@ -540,7 +554,7 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 | v2412 `distributedDIC`, `distributedDILU` | multicolour DIC/DILU within each processor (v2412 also eliminates across processor faces: other iteration counts in decomposed runs, notice; the log prints v2412's names) |
 | v2412 `parProfiling` solver | its `baseSolver`, without MPI timings (notice) |
 | `diagonal`, `none`, `GAMG` preconditioners | same names |
-| `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
+| `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel; a GAMG solve that diverges (ends at maxIter above its initial residual) is repeated by PCG or PBiCGStab with the sequential DIC/DILU, with a notice (`VELA_DIC_SEQUENTIAL_FALLBACK=0`: never) |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
 | smoothSolver `DIC` smoother | multicolour Gauss-Seidel |
 | `type coupled; solver PBiCCCG;` (vector tolerances) | coupled PBiCCCG, `DILU`/`diagonal`/`none` |

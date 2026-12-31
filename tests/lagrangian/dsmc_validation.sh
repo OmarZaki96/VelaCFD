@@ -192,8 +192,8 @@ for c in of vela; do
     mkdir -p "$d"
     cp -r "$WORK/wedge15Ma5.of/constant" "$WORK/wedge15Ma5.of/system" "$WORK/wedge15Ma5.of/4e-05" "$d/"
     edit "$d/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom latestTime;', s)"
-    # Without the function objects: VelaCFD's fieldAverage does not continue
-    # averages stored by an earlier run.
+    # Without the function objects (fieldAverage's restart is checked by
+    # gate fieldAverage2412).
     edit "$d/system/controlDict" "s[:s.index(chr(10) + 'functions')] + chr(10)"
 done
 runOF "$WORK/restart.of" dsmcFoam

@@ -20,6 +20,10 @@ namespace vela::utilities {
 // hierarchical splits as a parallel run makes them (redistributePar).
 // `region`: the mesh region, whose constant/<region> holds a manual
 // dataFile.
+// v2412: the time of the mesh being decomposed ("constant", or the time of
+// a mesh written there such as 0 by PDRMesh), as refinementHistory names it.
+void setDecomposeMeshInstance2412(const std::string& instance);
+
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel = false,
                                   const io::MeshExtras* extras = nullptr, const std::string& region = "");

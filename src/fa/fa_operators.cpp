@@ -50,9 +50,132 @@ AreaField<P3> gaussGrad(const AreaField<double>& f) {
     return g;
 }
 
-EdgeField<double> lnGradCorrection(const AreaField<double>& f) {
+namespace {
+// Symmetric tensor xx xy xz yy yz zz.
+using S6 = std::array<double, 6>;
+// SymmTensor::safeInv: directions with a negligible diagonal get 1 added
+// before the inverse and taken off after.
+S6 safeInv(const S6& t) {
+    const auto det = [](const S6& a) {
+        return a[0] * a[3] * a[5] + a[1] * a[4] * a[2] + a[2] * a[1] * a[4] - a[0] * a[4] * a[4] - a[1] * a[1] * a[5] -
+               a[2] * a[3] * a[2];
+    };
+    const auto adjunctOver = [](const S6& a, double d) {
+        return S6{(a[3] * a[5] - a[4] * a[4]) / d, (a[2] * a[4] - a[1] * a[5]) / d, (a[1] * a[4] - a[2] * a[3]) / d,
+                  (a[0] * a[5] - a[2] * a[2]) / d, (a[1] * a[2] - a[0] * a[4]) / d, (a[0] * a[3] - a[1] * a[1]) / d};
+    };
+    const double sxx = t[0] * t[0], syy = t[3] * t[3], szz = t[5] * t[5];
+    const double threshold = kSmall * (sxx + syy + szz);
+    const bool small[3] = {sxx < threshold, syy < threshold, szz < threshold};
+    constexpr int diag[3] = {0, 3, 5};
+    if (small[0] || small[1] || small[2]) {
+        S6 w = t;
+        for (int k = 0; k < 3; ++k)
+            if (small[k]) w[std::size_t(diag[k])] += 1;
+        const double d = det(w);
+        if (std::fabs(d) < kRootVSmall) return S6{};
+        w = adjunctOver(w, d);
+        for (int k = 0; k < 3; ++k)
+            if (small[k]) w[std::size_t(diag[k])] -= 1;
+        return w;
+    }
+    const double d = det(t);
+    if (std::fabs(d) < kRootVSmall) return S6{};
+    return adjunctOver(t, d);
+}
+void addSqrOver(S6& t, const P3& d, double m2) {
+    t[0] += d[0] * d[0] / m2;
+    t[1] += d[0] * d[1] / m2;
+    t[2] += d[0] * d[2] / m2;
+    t[3] += d[1] * d[1] / m2;
+    t[4] += d[1] * d[2] / m2;
+    t[5] += d[2] * d[2] / m2;
+}
+P3 innerOver(const S6& t, const P3& d, double m2) {
+    return P3{(t[0] * d[0] + t[1] * d[1] + t[2] * d[2]) / m2, (t[1] * d[0] + t[3] * d[1] + t[4] * d[2]) / m2,
+              (t[2] * d[0] + t[4] * d[1] + t[5] * d[2]) / m2};
+}
+// The given gradient's zeroGradient patches take the patch normal gradient
+// (gaussGrad::correctBoundaryConditions).
+void correctGradBoundary(const AreaField<double>& f, AreaField<P3>& g) {
+    for (std::size_t p = 0; p < f.bf.size(); ++p) {
+        if (f.coupled(p)) continue;
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
+            const P3 n = f.nHat(p, i);
+            P3& gb = g.bf[p].value[i];
+            gb = gb + n * (f.snGrad(p, i) - dot(n, gb));
+        }
+    }
+}
+}  // namespace
+
+AreaField<P3> leastSquaresGrad(const AreaField<double>& f) {
     const FaMesh& m = *f.mesh;
-    const AreaField<P3> g = gaussGrad(f);
+    const std::size_t nf = m.Cf.size();
+    const auto ni = static_cast<std::size_t>(m.nInternalEdges());
+    const double minLenSqr = kSmall * kSmall;
+    // faPatch::delta of a non-coupled patch: the edge normal part of the
+    // edge centre minus the face centre.
+    // Processor edges: the neighbouring face's centre minus this face's
+    // (processorFaPatch::delta), with the neighbour's value (the patch value
+    // after exchangeProcessor) in the difference below.
+    const auto patchDelta = [&](std::size_t p, std::size_t i) {
+        const std::size_t e = f.edgeOf(p, i);
+        if (f.coupled(p)) return m.nbrCf[e] - m.Cf[f.edgeFace(p, i)];
+        const P3 nHat = f.nHat(p, i);
+        P3 pn = m.Ce[e] - m.Cf[f.edgeFace(p, i)];
+        if (dot(pn, pn) < minLenSqr) pn = P3{0.57735 * kSmall, 0.57735 * kSmall, 0.57735 * kSmall};
+        return nHat * dot(nHat, pn);
+    };
+    std::vector<S6> dd(nf, S6{});
+    for (std::size_t e = 0; e < ni; ++e) {
+        const auto o = std::size_t(m.owner[e]), n = std::size_t(m.neighbour[e]);
+        const P3 d = m.Cf[n] - m.Cf[o];
+        const double m2 = dot(d, d);
+        if (m2 >= minLenSqr) {
+            addSqrOver(dd[o], d, m2);
+            addSqrOver(dd[n], d, m2);
+        }
+    }
+    for (std::size_t p = 0; p < f.bf.size(); ++p)
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
+            const P3 d = patchDelta(p, i);
+            const double m2 = dot(d, d);
+            if (m2 >= minLenSqr) addSqrOver(dd[f.edgeFace(p, i)], d, m2);
+        }
+    std::vector<S6> inv(nf);
+    for (std::size_t i = 0; i < nf; ++i) inv[i] = safeInv(dd[i]);
+
+    AreaField<P3> g(m, "grad(" + f.name + ")", f.dims, P3{0, 0, 0}, BcKind::ZeroGradient);
+    for (std::size_t e = 0; e < ni; ++e) {
+        const auto o = std::size_t(m.owner[e]), n = std::size_t(m.neighbour[e]);
+        const P3 d = m.Cf[n] - m.Cf[o];
+        const double m2 = dot(d, d);
+        P3 lsP{0, 0, 0}, lsN{0, 0, 0};
+        if (m2 >= minLenSqr) {
+            lsP = innerOver(inv[o], d, m2);
+            lsN = innerOver(inv[n], d, m2) * -1.0;
+        }
+        const double delta = f.internal[n] - f.internal[o];
+        g.internal[o] = g.internal[o] + lsP * delta;
+        g.internal[n] = g.internal[n] - lsN * delta;
+    }
+    for (std::size_t p = 0; p < f.bf.size(); ++p)
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
+            const std::size_t c = f.edgeFace(p, i);
+            const P3 d = patchDelta(p, i);
+            const double m2 = dot(d, d);
+            const P3 lsP = m2 >= minLenSqr ? innerOver(inv[c], d, m2) : P3{0, 0, 0};
+            g.internal[c] = g.internal[c] + lsP * (f.bf[p].value[i] - f.internal[c]);
+        }
+    g.evaluate();
+    correctGradBoundary(f, g);
+    return g;
+}
+
+EdgeField<double> lnGradCorrection(const AreaField<double>& f, CorrGrad cg) {
+    const FaMesh& m = *f.mesh;
+    const AreaField<P3> g = cg == CorrGrad::leastSquares ? leastSquaresGrad(f) : gaussGrad(f);
     const EdgeField<P3> gi = interpolate(g);
     EdgeField<double> r(gi.size(), 0.0);
     for (std::size_t e = 0; e < r.size(); ++e) r[e] = dot(m.corrVecs[e], gi[e]);
@@ -67,7 +190,7 @@ std::vector<P3> facGrad(const AreaField<double>& f) {
     return r;
 }
 
-EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected) {
+EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected, CorrGrad cg) {
     const FaMesh& m = *f.mesh;
     EdgeField<double> r(static_cast<std::size_t>(m.nEdges()), 0.0);
     for (std::size_t e = 0; e < static_cast<std::size_t>(m.nInternalEdges()); ++e)
@@ -76,15 +199,15 @@ EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected) {
     for (std::size_t p = 0; p < f.bf.size(); ++p)
         for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) r[f.edgeOf(p, i)] = f.snGrad(p, i);
     if (corrected && !m.orthogonal()) {
-        const EdgeField<double> c = lnGradCorrection(f);
+        const EdgeField<double> c = lnGradCorrection(f, cg);
         for (std::size_t e = 0; e < r.size(); ++e) r[e] += c[e];
     }
     return r;
 }
 
-std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected) {
+std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected, CorrGrad cg) {
     const FaMesh& m = *f.mesh;
-    EdgeField<double> s = lnGrad(f, corrected);
+    EdgeField<double> s = lnGrad(f, corrected, cg);
     for (std::size_t e = 0; e < s.size(); ++e) s[e] = s[e] * m.magLe[e];
     return divEdge(m, s);
 }
@@ -444,12 +567,16 @@ struct FaMesh::SolveCache {
 namespace {
 
 // `iface`: per processor edge (in edge order), the coefficient of the
-// neighbour's value in the owner face's row.
+// neighbour's value in the owner face's row; `ifaceT` (default `iface`) the
+// one the transposed products (PBiCG's Tmul) take across the edge:
+// lduMatrix::Tmul's interfaceIntCoeffs, the faMatrix's internalCoeffs with
+// the interface's sign.
 linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& diag, const std::vector<double>& upper,
                                    const std::vector<double>& lower, std::vector<double>& x,
                                    const std::vector<double>& b, const linalg::SolverControls& controls,
                                    const std::string& name, const std::vector<double>& iface = {},
-                                   bool sumAMinusInterfaces = false, double ifaceSign = 1.0) {
+                                   bool sumAMinusInterfaces = false, const std::vector<double>& ifaceT = {},
+                                   double ifaceSign = 1.0) {
     // The addressing (and processor halo) is built once per mesh and kept
     // while the mesh's edges stay the same.
     std::shared_ptr<FaMesh::SolveCache>& cache = m.solveCache();
@@ -493,11 +620,11 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
     if (halo) {
         for (std::size_t k = 0; k < haloEdges.size(); ++k) {
             up.push_back(iface[k]);
-            lo.push_back(iface[k]);
+            lo.push_back(ifaceT.empty() ? iface[k] : ifaceT[k]);
         }
     }
     put(A.upper(), up);
-    if (lower != upper) put(A.lower(), lo);
+    if (lower != upper || (halo && !ifaceT.empty() && ifaceT != iface)) put(A.lower(), lo);
     Array<scalar> xs(std::vector<scalar>(x.begin(), x.end()));
     Array<scalar> bs(std::vector<scalar>(b.begin(), b.end()));
     // lduMatrix::sumA: diag + internal coefficients - interface coefficients
@@ -517,6 +644,7 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
                                                                       : linalg::makeSolver(controls);
     linalg::SolverPerformance perf = solver->solve(A, xs.span(), bs.cspan());
     perf.fieldName = name;
+    perf.requireFinite();
     const std::vector<scalar> xh = xs.toHost();
     for (std::size_t i = 0; i < x.size(); ++i) x[i] = static_cast<double>(xh[i]);
     return perf;
@@ -534,17 +662,20 @@ std::vector<linalg::SolverPerformance> FaMatrix<double>::solve(const linalg::Sol
     const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
     std::vector<double> d = diag;
     std::vector<double> b = source;
-    std::vector<double> iface;
+    std::vector<double> iface, ifaceT;
     for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
         d[static_cast<std::size_t>(m.owner[e])] += internalCoeffs[e - ni];
     for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e) {
-        if (m.coupled(e))
+        if (m.coupled(e)) {
             iface.push_back(-boundaryCoeffs[e - ni]);
-        else
+            ifaceT.push_back(-internalCoeffs[e - ni]);
+        } else {
             b[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni];
+        }
     }
     std::vector<double> x = psi->internal;
-    std::vector<linalg::SolverPerformance> perfs{solveOne(m, d, upper, lower, x, b, controls, psi->name, iface)};
+    std::vector<linalg::SolverPerformance> perfs{
+        solveOne(m, d, upper, lower, x, b, controls, psi->name, iface, false, ifaceT)};
     psi->internal = x;
     psi->evaluate();
     return perfs;
@@ -577,7 +708,7 @@ std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverC
         std::vector<double> d = diag;
         for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
             d[static_cast<std::size_t>(m.owner[e])] += internalCoeffs[e - ni][c];
-        std::vector<double> b(src.size()), x(src.size()), iface;
+        std::vector<double> b(src.size()), x(src.size()), iface, ifaceT;
         for (std::size_t i = 0; i < src.size(); ++i) {
             b[i] = src[i][c];
             x[i] = psi->internal[i][c];
@@ -587,8 +718,10 @@ std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverC
             if (!m.coupled(e)) continue;
             b[static_cast<std::size_t>(m.owner[e])] += sgn * boundaryCoeffs[e - ni][c] * fresh[e][c];
             iface.push_back(sgn * boundaryCoeffs[e - ni][c]);
+            ifaceT.push_back(sgn * internalCoeffs[e - ni][c]);
         }
-        perfs.push_back(solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c], iface, true, sgn));
+        perfs.push_back(
+            solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c], iface, true, ifaceT, sgn));
         for (std::size_t i = 0; i < src.size(); ++i) psi->internal[i][c] = x[i];
     }
     psi->evaluate();

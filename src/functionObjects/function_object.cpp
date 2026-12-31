@@ -510,7 +510,9 @@ io::DimensionSet FunctionObject::dimensionsOf(const std::string& name) const {
         return dimensionsOf(name.substr(0, name.size() - 2));
     const io::Case& c = host_.caseRef();
     if (c.hasField(name, host_.startTimeName())) {
-        const io::DimensionSet d = readStartField(name).dimensions;
+        // (Dimensions only: after adaptive refinement the start time's
+        // file no longer fits the mesh.)
+        const io::DimensionSet d = c.readFieldDimensions(name, host_.startTimeName());
         host_.functionObjectDimensions[name] = d;
         return d;
     }
@@ -659,11 +661,12 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         }
         if (!fo) {
             markAllUsed(d);
-            std::string avail;
-            for (const auto& t : availableTypes()) avail += (avail.empty() ? "" : ", ") + t;
-            io::notices().ignored(
-                file, "functions/" + name,
-                "function object type " + type + " is not implemented and is not run (implemented: " + avail + ")");
+            // The implemented types closest to the name, not all ~180.
+            const std::string avail = io::closestNames(type, availableTypes());
+            io::notices().ignored(file, "functions/" + name,
+                                  "function object type " + type + " is not implemented and is not run (" +
+                                      (avail.empty() ? std::string() : "closest: " + avail + "; ") +
+                                      "docs/function-objects.md lists the implemented types)");
             continue;
         }
         auto item = std::make_unique<Item>();
@@ -752,29 +755,31 @@ void FunctionObjectList::execute() {
 
 void FunctionObjectList::writeState() const {
     std::string body;
-    if (host_.triggerIndex != std::numeric_limits<int>::min())
+    // (v2412 adds triggerIndex when it is first set, after the entries
+    // there by then; v1912 order kept.)
+    const bool triggerLast = io::v2412Dialect();
+    if (host_.triggerIndex != std::numeric_limits<int>::min() && !triggerLast)
         body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     // v2412 keeps every object's results in one dictionary, under the sha1
-    // of "results", placed where the first object with results is.
+    // of "results". It appears at the first execution: after the
+    // dictionaries made at construction, before those written at write
+    // times. (Entries are separated by blank lines.)
+    std::vector<std::string> parts;
+    for (const auto& it : items_)
+        if (it->fo->stateAtConstruction())
+            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
     std::string results;
-    std::size_t resultsAt = std::string::npos;
-    for (const auto& it : items_) {
-        const std::string r = it->fo->resultsEntry();
-        if (!r.empty()) {
-            if (resultsAt == std::string::npos) {
-                if (!body.empty()) body += "\n";
-                resultsAt = body.size();
-            }
-            results += r;
-        }
-        const std::string e = it->fo->stateEntry();
-        if (e.empty()) continue;
+    for (const auto& it : items_) results += it->fo->resultsEntry();
+    if (!results.empty()) parts.push_back("cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
+    for (const auto& it : items_)
+        if (!it->fo->stateAtConstruction())
+            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
+    if (host_.triggerIndex != std::numeric_limits<int>::min() && triggerLast)
+        parts.push_back("triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n");
+    for (const std::string& e : parts) {
         if (!body.empty()) body += "\n";
         body += e;
     }
-    if (resultsAt != std::string::npos)
-        body.insert(resultsAt, std::string(io::v2412Dialect() ? "cdf7e925f5746741c316f5fbcf39ad0dfca90775" : "results") +
-                                   "\n{\n" + results + "}\n");
     // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
     // write time; OpenFOAM 13 keeps no such dictionary.
     // (Decomposed runs: every processor writes the same dictionary.)
@@ -962,6 +967,7 @@ std::vector<std::string> availableTypes() {
                                   "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "phaseScalarTransport",
                                   "electricPotential",
                                   "graphFunctionObject",
                                   "foamReport",
@@ -996,6 +1002,7 @@ std::vector<std::string> availableTypes() {
                                   "turbulenceFields",
                                   "uniform (OpenFOAM 13)",
                                   "valueAverage",
+                                  "binField",
                                   "volFieldValue",
                                   "vorticity",
                                   "vtkCloud",
@@ -1049,6 +1056,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "vtkWrite") return std::make_unique<VtkWrite>(host, name, dict);
     if (type == "setFlow") return std::make_unique<SetFlow>(host, name, dict);
     if (type == "valueAverage") return std::make_unique<ValueAverage>(host, name, dict);
+    if (type == "binField") return std::make_unique<BinField>(host, name, dict);
     if (type == "writeDictionary") return std::make_unique<WriteDictionary>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
     if (type == "multiphaseInterHtcModel") return std::make_unique<HeatTransferCoeff>(host, name, dict, true);
@@ -1071,6 +1079,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "multiply")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "heatFlux" && io::foundationDialect()) return std::make_unique<HeatFlux13>(host, name, dict);
     if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
         return std::make_unique<SpecieFlux13>(host, name, dict, type);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
@@ -1129,6 +1138,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
         return std::make_unique<MultiValveEngineState13>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
+    if (type == "phaseScalarTransport" && io::foundationDialect())
+        return std::make_unique<PhaseScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
     if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
     if (type == "foamReport") return std::make_unique<FoamReport>(host, name, dict);

@@ -1,0 +1,18 @@
+Checking geometry...
+    Overall domain bounding box (0 0 0) (2 1.2 0.25)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Boundary openness (-1.4227627906881e-18 3.79403410850159e-18 -4.55284093020191e-17) OK.
+    Max cell openness = 1.62125280587695e-16 OK.
+    Max aspect ratio = 353.250501571656 OK.
+    Minimum face area = 0.000101400219513325. Maximum face area = 0.239611860544675.  Face area magnitudes OK.
+    Min volume = 2.02807893479927e-05. Max volume = 0.0527464287598675.  Total volume = 0.444833333333334.  Cell volumes OK.
+    Mesh non-orthogonality Max: 37.1566527150941 average: 4.57929179912435
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 0.540996225129806 OK.
+    Coupled point location match (average 0) OK.
+
+Mesh OK.
+
+Writing fields with mesh quality parameters

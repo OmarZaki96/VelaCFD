@@ -1,1 +1,0 @@
-- `snappyHexMesh` and `refineMesh` write the `--> FOAM Warning :` header of their warnings to standard output, next to the message, as OpenFOAM does (it went to standard error, so a combined log showed it out of place).

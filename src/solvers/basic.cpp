@@ -284,7 +284,9 @@ label PotentialSolver::refCell(const fv::volScalarField& f, const std::string& p
     const io::Dictionary& d = dict();
     label cell = -1;
     if (d.found(prefix + "RefCell")) {
-        cell = d.get<label>(prefix + "RefCell");
+        // Decomposed runs: the index is processor 0's cell, as in
+        // OpenFOAM; the other processors hold no reference.
+        cell = parallel::master() ? d.get<label>(prefix + "RefCell") : -1;
     } else if (d.found(prefix + "RefPoint")) {
         const Vec3 pt = d.get<Vec3>(prefix + "RefPoint");
         const auto& C = mesh_->hostGeometry().cellCentres;
@@ -295,6 +297,15 @@ label PotentialSolver::refCell(const fv::volScalarField& f, const std::string& p
                 best = dd;
                 cell = static_cast<label>(c);
             }
+        }
+        // Decomposed runs: only the processor with the nearest centre keeps
+        // it (the lowest rank on a tie), so the level is fixed once.
+        if (parallel::active()) {
+            const scalar globalBest = parallel::min(best);
+            const long long mine = best == globalBest ? parallel::myRank() : parallel::nRanks();
+            long long owner = parallel::nRanks();
+            for (long long r : parallel::allGather(mine)) owner = std::min(owner, r);
+            if (owner != parallel::myRank()) cell = -1;
         }
     } else {
         throw std::runtime_error("fvSolution/potentialFlow: " + f.name() + " needs a reference level; set " + prefix +
@@ -493,6 +504,7 @@ NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::os
 
 NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
     : PimpleSolver(caseDir, log, setup) {
+    viscosityAtStepStart_ = true;
     // OpenFOAM's nonNewtonianIcoFoam reads no turbulence model.
     if (turbulenceProps_->simulationType != "laminar")
         io::refuse(turbulenceProps_->file, "nonNewtonianIcoFoam is laminar: simulationType " +
@@ -581,12 +593,8 @@ PorousSimpleSolver::PorousSimpleSolver(const std::string& caseDir, std::ostream&
         nUCorr_ = simple ? simple->getOrDefault<label>("nUCorrectors", 0) : 0;
         if (nUCorr_ > 0) {
             // The boundary values of trTU are those of the face cells
-            // without the resistance; on coupled patches OpenFOAM
-            // interpolates TU across the coupling instead.
-            if (mesh_->couplings().nGhosts > 0)
-                io::refuse("fvSolution",
-                           "SIMPLE/nUCorrectors: pressure-implicit porosity on a mesh with coupled patches (cyclic, "
-                           "processor) is not implemented yet");
+            // without the resistance; across coupled patches (cyclic,
+            // processor: ghost cells) OpenFOAM interpolates trTU itself.
             log_ << "Using pressure implicit porosity\n";
         } else {
             nUCorr_ = 0;
@@ -638,6 +646,7 @@ void PorousSimpleSolver::addMomentumResistance(fv::fvVectorMatrix& UEqn) {
     SymmTensor* ri = trTU_->internal().data();
     SymmTensor* rb = trTU_->boundary().data();
     parallel_for(nc, VELA_LAMBDA(label c) { ri[c] = invV1912(t[c]); });
+    trTU_->updateGhosts();  // the neighbour cells' inv(TU), resistance included
     parallel_for(
         nb, VELA_LAMBDA(label b) {
             const scalar a = pa[v.m.owner[v.m.nInternalFaces + b]];

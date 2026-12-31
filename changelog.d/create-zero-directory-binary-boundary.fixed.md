@@ -1,1 +1,0 @@
-- `vela createZeroDirectory` no longer refuses binary-format decomposed cases whose processor patches carry `matchTolerance`; it writes them as OpenFOAM does.

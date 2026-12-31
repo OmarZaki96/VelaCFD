@@ -1,1 +1,0 @@
-- potentialFoam stitches the non-conformal couples of a case whose dynamicMeshDict moves the mesh (OpenFOAM 13/14 ballValve), instead of coupling them as cyclicAMI pairs, and keeps pressureInletOutletVelocity and directionMixed values when it zeroes U, as OpenFOAM's `U = Zero` does.

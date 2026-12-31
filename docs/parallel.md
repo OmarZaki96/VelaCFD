@@ -340,6 +340,17 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   zone's, its energy before the first solution is the own zone's e(T), and
   after it its T is the own zone's T of the neighbour's e. Decomposed runs
   match OpenFOAM 14's own decomposed run to round-off, restarts included.
+- v2606 `pureZoneMixture` solids (solidFoam): v2606's thermo also takes a
+  processor face's properties from its own cell's zone. Before the first
+  energy solution the face's h is the own zone's h of the neighbour's T;
+  after each solution the face keeps the neighbour's h and its T is the own
+  zone's T of that h. `Cp()` and `kappa()` (= `Cp() alpha`) keep the own
+  zone's Cp at the face T as their neighbour value, so a face's kappa is
+  the own zone's Cp times the neighbour's alpha (isotropic) and its
+  harmonic-mean tensors use that Cp (anisotropic). Its decomposed run
+  differs from its serial one where zones meet a processor boundary (4% of
+  the temperature rise on gate `v2606MultiSolidAniso`); Vela matches the
+  decomposed run (stages par and iso_par).
 
 ## Validation
 
@@ -368,7 +379,12 @@ wedge, 2 and 3), and the deforming channel (displacementLaplacian, 2 and
 every processor that holds them; also with the inverseDistance and
 inverseVolume diffusivities on 4, inverseDistance against OpenFOAM's
 serial run), and the periodic channel with its cyclic split between
-processors (3), meeting the processor faces (2), and both (6).
+processors (3), meeting the processor faces (2), and both (6), and cut on
+4 where the moving wall meets the fixed one: after the point conditions,
+the points shared between processors take the copy of largest magnitude
+(as OpenFOAM's pointConstraints), so the corner moves, unlike in the serial
+run where the later, fixed patch wins (compared with OpenFOAM's decomposed
+run).
 Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (split

@@ -72,6 +72,9 @@ struct UnreadRule {
     UnreadLevel level;
 };
 bool globMatch(const std::string& pattern, const std::string& path);
+// Up to `max` of `candidates` closest to a misspelt `name` (containing it,
+// or a few edits away, case ignored), joined with ", "; empty if none is.
+std::string closestNames(const std::string& name, const std::vector<std::string>& candidates, std::size_t max = 3);
 
 class Notices {
 public:
@@ -97,9 +100,13 @@ public:
 
     // Print notices not printed yet. `all` includes defaulted and quiet
     // notices; otherwise they are only counted. Returns the number printed.
-    std::size_t print(std::ostream& os, bool all);
+    // countHidden false: no line counting the hidden ones.
+    std::size_t print(std::ostream& os, bool all, bool countHidden = true);
     // One-line summary of everything recorded (for the end of the log).
-    void printSummary(std::ostream& os) const;
+    // Prints notices raised after the last report that a report would show
+    // (to stderr, as report does; late defaulted keywords are not counted
+    // again), then the counts.
+    void printSummary(std::ostream& os);
 
     // Number of notices that `-strict` turns into an error (ignored and
     // loud unread).

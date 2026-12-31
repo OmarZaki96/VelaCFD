@@ -309,11 +309,7 @@ bool ParcelSelection::calculate(const lagrangian::KinematicCloud::Objects& o, st
 CloudInfo::CloudInfo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     clouds_ = dict.get<std::vector<std::string>>("clouds");
-    if (const io::Dictionary* sel = dict_.findDict("selection")) {
-        if (parallel::nRanks() > 1)
-            io::refuse("functionObjects", dict.path() + ": cloudInfo selection in decomposed runs");
-        selection_.setDict(sel);
-    }
+    if (const io::Dictionary* sel = dict_.findDict("selection")) selection_.setDict(sel);
     host.log() << type() << " " << name_ << ": ";
     if (!clouds_.empty()) {
         host.log() << "applying to clouds:\n";
@@ -340,8 +336,13 @@ void CloudInfo::write() {
         // v2412: with a selection, the totals are summed by hand over the
         // chosen parcels (mass pi/6 sum(n rho d^3), D10 = sum(n d)/sum(n),
         // D32 = sum(n d^3)/sum(n d^2), sums floored at VSMALL).
+        // Decomposed: each processor filters its own parcels and the sums
+        // are reduced (nParcels, mass and the D sums added, Dmax the
+        // largest), every processor taking part even with no parcels.
         const auto o = selection_.active() ? cloud->objects() : lagrangian::KinematicCloud::Objects{};
-        if (selection_.active() && selection_.calculate(o, host_.log(), log_)) {
+        const bool filtered = selection_.active() && selection_.calculate(o, host_.log(), log_);
+        const bool decomposed = parallel::nRanks() > 1;
+        if (filtered || (decomposed && selection_.active())) {
             const std::vector<double>* d = nullptr;
             const std::vector<double>* rho = nullptr;
             const std::vector<double>* np = nullptr;
@@ -352,7 +353,7 @@ void CloudInfo::write() {
             }
             label n = 0;
             double mass = 0, dmax = 0, s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-            for (std::size_t i = 0; i < selection_.selected().size(); ++i) {
+            for (std::size_t i = 0; filtered && i < selection_.selected().size(); ++i) {
                 if (!selection_.selected()[i]) continue;
                 const double di = (*d)[i];
                 const double ni = (*np)[i];
@@ -363,6 +364,21 @@ void CloudInfo::write() {
                 s1 += ni * di;
                 s2 += ni * (di * di);
                 s3 += ni * (di * di * di);
+            }
+            if (decomposed) {
+                const std::vector<double> mine{double(n), mass, dmax, s0, s1, s2, s3};
+                const std::vector<double> all = parallel::allGathervOf(mine);
+                n = 0;
+                mass = dmax = s0 = s1 = s2 = s3 = 0;
+                for (std::size_t r = 0; r + 7 <= all.size(); r += 7) {
+                    n += static_cast<label>(all[r]);
+                    mass += all[r + 1];
+                    dmax = std::max(dmax, all[r + 2]);
+                    s0 += all[r + 3];
+                    s1 += all[r + 4];
+                    s2 += all[r + 5];
+                    s3 += all[r + 6];
+                }
             }
             constexpr double vSmall = 1e-300;
             s.nParcels = n;
@@ -390,7 +406,6 @@ void CloudInfo::write() {
 
 DataCloud::DataCloud(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": dataCloud in decomposed runs");
     precision_ = dict.getOrDefault<int>("precision", host.caseRef().control().writePrecision);
     clouds_ = cloudSelection(dict);
     field_ = dict.get<std::string>("field");
@@ -403,57 +418,71 @@ void DataCloud::write() {
     if (clouds.empty()) return;
     const std::string idx = "_" + padded(dict_, host_.timeIndex());
     if (log_) host_.log() << name_ << " output Time: " << host_.timeName() << "\n";
+    // Decomposed (dataCloud::writeListParallel): every processor filters
+    // its own parcels; the master writes its rows, then each other
+    // processor's in processor order. Nothing is written when no
+    // processor has a parcel to write.
+    const bool decomposed = parallel::nRanks() > 1;
     for (const lagrangian::KinematicCloud* c : clouds) {
         const auto o = c->objects();
-        const bool filter = selection_.calculate(o, host_.log(), log_);
+        bool filter = selection_.calculate(o, host_.log(), log_);
+        if (decomposed) filter = parallel::any(filter);
         const std::size_t total = o.positions.size();
         std::vector<std::size_t> use;
         for (std::size_t k = 0; k < total; ++k)
-            if (!filter || selection_.selected()[k]) use.push_back(k);
-        if (filter && log_) host_.log() << "After filtering using " << use.size() << '/' << total << " parcels\n";
-        if (use.empty()) continue;
+            if (!filter || (k < selection_.selected().size() && selection_.selected()[k])) use.push_back(k);
+        long long nUse = static_cast<long long>(use.size()), nAll = static_cast<long long>(total);
+        if (decomposed) {
+            nUse = parallel::sum(nUse);
+            nAll = parallel::sum(nAll);
+        }
+        if (filter && log_) host_.log() << "After filtering using " << nUse << '/' << nAll << " parcels\n";
+        if (nUse == 0) continue;
         const fs::path out = fs::path(dir_) / (c->name() + idx + ".dat");
-        fs::create_directories(out.parent_path());
         const int P = precision_;
         auto point = [&](std::ostream& os, std::size_t k) {
             const Vec3& x = o.positions[k];
             os << ofNum(x.x, P) << ' ' << ofNum(x.y, P) << ' ' << ofNum(x.z, P);
         };
         bool written = false;
-        auto open = [&]() {
-            auto os = std::make_unique<std::ofstream>(out);
-            *os << "# x y z " << field_ << "\n";
-            return os;
-        };
+        std::ostringstream body;
         for (const auto& [k, v] : o.labels)
             if (!written && k == field_) {
-                auto os = open();
                 for (std::size_t i : use) {
-                    point(*os, i);
-                    *os << ' ' << v[i] << "\n";
+                    point(body, i);
+                    body << ' ' << v[i] << "\n";
                 }
                 written = true;
             }
         for (const auto& [k, v] : o.scalars)
             if (!written && k == field_) {
-                auto os = open();
                 for (std::size_t i : use) {
-                    point(*os, i);
-                    *os << ' ' << ofNum(v[i], P) << "\n";
+                    point(body, i);
+                    body << ' ' << ofNum(v[i], P) << "\n";
                 }
                 written = true;
             }
         for (const auto& [k, v] : o.vectors)
             if (!written && k == field_) {
-                auto os = open();
                 for (std::size_t i : use) {
-                    point(*os, i);
-                    *os << ' ' << ofNum(v[i].x, P) << ' ' << ofNum(v[i].y, P) << ' ' << ofNum(v[i].z, P) << "\n";
+                    point(body, i);
+                    body << ' ' << ofNum(v[i].x, P) << ' ' << ofNum(v[i].y, P) << ' ' << ofNum(v[i].z, P) << "\n";
                 }
                 written = true;
             }
-        if (written && log_)
-            host_.log() << "    cloud  : \"" << fs::relative(out, host_.caseRef().dir()).string() << "\"\n";
+        std::string text = body.str();
+        if (decomposed) {
+            written = parallel::any(written);
+            const std::vector<char> mine(text.begin(), text.end());
+            const std::vector<char> all = parallel::allGathervOf(mine);
+            text.assign(all.begin(), all.end());
+            if (!parallel::master()) continue;
+        }
+        if (!written) continue;
+        fs::create_directories(out.parent_path());
+        std::ofstream os(out);
+        os << "# x y z " << field_ << "\n" << text;
+        if (log_) host_.log() << "    cloud  : \"" << fs::relative(out, host_.caseRef().dir()).string() << "\"\n";
     }
 }
 
@@ -461,7 +490,6 @@ void DataCloud::write() {
 
 VtkCloud::VtkCloud(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": vtkCloud in decomposed runs");
     std::string format;
     ascii_ = dict.readIfPresent("format", format) && format == "ascii";
     precision_ = dict.getOrDefault<int>("precision", host.caseRef().control().writePrecision);
@@ -489,15 +517,38 @@ void VtkCloud::write() {
     if (log_) host_.log() << name_ << " output Time: " << host_.timeName() << "\n";
     const bool A = ascii_;
     const int P = precision_;
+    // Decomposed (vtkCloud::writeCloud): each processor filters its own
+    // parcels and the master writes them all, its own first and then each
+    // other processor's in processor order (writeListParallel).
+    const bool decomposed = parallel::nRanks() > 1;
     for (const lagrangian::KinematicCloud* c : clouds) {
-        const auto o = c->objects();
-        const bool filter = selection_.calculate(o, host_.log(), log_);
+        auto o = c->objects();
+        bool filter = selection_.calculate(o, host_.log(), log_);
+        if (decomposed) filter = parallel::any(filter);
         const std::size_t total = o.positions.size();
         std::vector<std::size_t> use;
         for (std::size_t k = 0; k < total; ++k)
-            if (!filter || selection_.selected()[k]) use.push_back(k);
-        if (filter && log_) host_.log() << "After filtering using " << use.size() << '/' << total << " parcels\n";
+            if (!filter || (k < selection_.selected().size() && selection_.selected()[k])) use.push_back(k);
+        long long nAll = static_cast<long long>(total);
+        if (decomposed) {
+            nAll = parallel::sum(nAll);
+            lagrangian::KinematicCloud::Objects g;
+            auto pick = [&](const auto& v) {
+                std::remove_cv_t<std::remove_reference_t<decltype(v)>> out;
+                for (std::size_t k : use) out.push_back(v[k]);
+                return parallel::allGathervOf(out);
+            };
+            g.positions = pick(o.positions);
+            for (const auto& [k, v] : o.labels) g.labels.push_back({k, pick(v)});
+            for (const auto& [k, v] : o.scalars) g.scalars.push_back({k, pick(v)});
+            for (const auto& [k, v] : o.vectors) g.vectors.push_back({k, pick(v)});
+            o = std::move(g);
+            use.resize(o.positions.size());
+            for (std::size_t k = 0; k < use.size(); ++k) use[k] = k;
+        }
+        if (filter && log_) host_.log() << "After filtering using " << use.size() << '/' << nAll << " parcels\n";
         if (prune_ && use.empty()) continue;
+        if (decomposed && !parallel::master()) continue;
         const std::string fileName = c->name() + "_" + idx + ".vtp";
         const fs::path out = fs::path(dir_) / fileName;
         fs::create_directories(out.parent_path());

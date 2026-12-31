@@ -59,6 +59,9 @@ struct OptionsHost {
     const volScalarField* mu = nullptr;
     // The thermophysical model (energy options); null in incompressible runs.
     const thermo::FluidThermo* thermo = nullptr;
+    // OpenFOAM 13/14 solid regions solve e where VelaCFD solves h (Cp = Cv):
+    // the name of VelaCFD's equation, which then also takes options on e.
+    std::string solidEnergyName = {};
     // Compressible solvers: the discretisation schemes and the turbulent
     // viscosity nut (null when laminar), for viscousDissipation.
     const FvSchemes* schemes = nullptr;
@@ -77,6 +80,11 @@ struct OptionsHost {
     bool volumeSources = false;
     // The time step (incompressible solvers; OpenFOAM 13 OUForce).
     std::function<double()> deltaT = {};
+    // The force (pressure + viscous) of the fluid on named patches with the
+    // density field rhoName (OpenFOAM's forces::forceEff; OpenFOAM 14
+    // propellerDisk's adjustment). Empty when the solver offers none.
+    std::function<Vec3(const std::vector<std::string>& patches, const std::string& rhoName, scalar rhoInf)> patchForce =
+        {};
     // controlDict writePrecision (files options write themselves).
     int writePrecision = 6;
     // Two-phase VoF solvers (interFoam): the phase fractions and the phases'
@@ -106,6 +114,13 @@ struct OptionsHost {
     std::string dir(const std::string& top) const {
         return region.empty() ? caseDir + "/" + top : caseDir + "/" + top + "/" + region;
     }
+    // A time directory of this rank's own case: <caseDir>/<time>[/<region>],
+    // or <caseDir>/processorN/<time>[/<region>] in a decomposed run (where
+    // OpenFOAM reads restart files such as <time>/uniform/<name>Properties).
+    std::string timeDir(const std::string& time) const;
+    // That time directory without the region (<time>/uniform is read from
+    // the time path, without the region, in every release).
+    std::string timePath(const std::string& time) const;
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
@@ -291,6 +306,13 @@ public:
     virtual const std::string& phaseFraction() const = 0;
     virtual void correctVoF() = 0;
     virtual void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) = 0;
+    // The volumetric rate (m3/s per cell) the source adds to the mixture's
+    // continuity (the p_rgh equation); false for none.
+    virtual bool phaseContinuity(Array<scalar>& /*S*/) { return false; }
+    // A mass source of the phase (OpenFOAM 14 massSource with `phase`, in
+    // compressibleVoF): S_i (kg/s per cell, zero outside its zone) and the
+    // temperature and velocity of the mass it adds, per cell. false for none.
+    virtual bool phaseMass(Array<scalar>& /*S*/, Array<scalar>& /*T*/, Array<Vec3>& /*U*/) { return false; }
 };
 
 class FvOptions {
@@ -401,6 +423,9 @@ bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b);
 
 // Kernels and helpers shared by the option implementations.
 namespace options_detail {
+// The directory holding this rank's mesh, fields and <time>/uniform state:
+// the processor directory in decomposed runs.
+std::string processorCaseDir(const std::string& caseDir);
 // Cell containing `pt` (cells sorted by centre distance, first whose face
 // planes enclose the point), or -1 when outside the mesh.
 label findCell(const OptionsHost& host, const Vec3& pt);
@@ -483,6 +508,9 @@ std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const s
                                                 const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
 // foundationVolumeSource; null for other types).
+// type foundationPropellerDisk (OpenFOAM 14 propellerDisk fvModel).
+std::unique_ptr<FvOption> makePropellerDiskOption(const std::string& name, const std::string& type,
+                                                  const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,

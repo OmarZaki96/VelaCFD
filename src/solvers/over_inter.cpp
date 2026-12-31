@@ -352,7 +352,7 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
             if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);
         }
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = o.finalCorrector && finalNonOrth;
+        const bool finalInner = o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         if (!finalNonOrth) continue;
         const auto fl = pEqn.flux();

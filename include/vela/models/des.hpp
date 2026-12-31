@@ -113,6 +113,9 @@ public:
     void meshMoved() override;
     void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField* gradU, Array<scalar>& out) const override;
     bool epsilonBykUsesGradU() const override { return true; }
+    // v2412 and v2606: LESModel::epsilon() = Ce k^1.5/delta (Ce from the LES
+    // dictionary); the others betaStar k omega.
+    scalar epsilonCe() const { return Ce_; }
     bool sigmaS2(const fv::volTensorField& gradU, fv::volScalarField& S2) const override;
     bool lesRegion(scalar* out) const override;
     bool lesRegionBoundary(scalar* boundary) const override;
@@ -141,6 +144,7 @@ private:
     bool foundationDes_ = false;
     int FSST_ = 2;
     scalar CDESf_ = 0.61;
+    scalar Ce_ = 1.048;  // epsilon() of v2412
     IddesCoeffs iddes_{20, 3, 5, 1.87};
     Array<scalar> delta_;
     Array<scalar> hmax_;  // IDDES: the hmax of IDDESDelta [nCells]

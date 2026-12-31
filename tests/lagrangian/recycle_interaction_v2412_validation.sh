@@ -26,6 +26,8 @@
 # (1e-12). Restart: recycleFirst continued from 0.5 s (the counters come
 # from the OutputProperties; the random numbers restart, as in OpenFOAM),
 # compared at 1 s with OpenFOAM's restart.
+# recycleFirst on 2 processors (inlets on one, outlets on the other),
+# reconstructed, against v2412's own 2-processor run.
 # Must-fail control: recycleFirst with recycleFraction 0.81 must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -206,6 +208,12 @@ props() {  # case time
     sed -n '/^patchInteractionModel/,/^}/p' "$1/$2/uniform/lagrangian/kinematicCloud/kinematicCloudOutputProperties"
 }
 
+decomposeDict() {  # dir: 2 processors split in x
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n'
+    } > "$1/system/decomposeParDict"
+}
+
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v icoUncoupledKinematicParcelFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "${REF:?}"
@@ -233,6 +241,22 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     mkdir -p "$REF/restart/1"
     for f in positions origId U d age nParticle; do cp "$c/1/lagrangian/kinematicCloud/$f" "$REF/restart/1/"; done
     props "$c" 1 > "$REF/restart/1/patchInteractionModel"
+    # recycleFirst on 2 processors (the outlets on the second, the inlets on
+    # the first: every recycled parcel changes processor), reconstructed.
+    c="$WORK/of_parallel"
+    rm -rf "${c:?}"
+    makeCase "$c" recycleFirst
+    decomposeDict "$c"
+    (cd "$c" && decomposePar > log.decomposePar 2>&1 &&
+        mpirun --oversubscribe -np 2 icoUncoupledKinematicParcelFoam -parallel > log.run 2>&1 &&
+        reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
+    mkdir -p "$REF/parallel"
+    report "$c/log.run" > "$REF/parallel/report.txt"
+    for t in $TIMES; do
+        mkdir -p "$REF/parallel/$t"
+        for f in positions origId U d age nParticle; do cp "$c/$t/lagrangian/kinematicCloud/$f" "$REF/parallel/$t/"; done
+        props "$c" "$t" > "$REF/parallel/$t/patchInteractionModel"
+    done
     echo "== reference written: $REF"
     exit 0
 fi
@@ -299,6 +323,23 @@ python3 "$CLOUD" "$REF/restart/1" "$c/1/lagrangian/kinematicCloud" "$TOL" positi
 props "$c" 1 > "$c/props_1"
 sameText "$REF/restart/1/patchInteractionModel" "$c/props_1" 1e-12 || ok=1
 if [ $ok = 0 ]; then echo "restart: PASS"; else echo "restart: FAIL"; fail=1; fi
+
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+if command -v mpirun > /dev/null; then
+    echo "== recycleFirst on 2 processors (every recycled parcel changes processor)"
+    c="$WORK/parallel"
+    rm -rf "${c:?}"
+    makeCase "$c" recycleFirst
+    decomposeDict "$c"
+    (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.run 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+        { echo "vela failed in $c"; tail -20 "$c/log.run"; exit 1; }
+    if compareCase parallel "$c"; then echo "parallel: PASS"; else echo "parallel: FAIL"; fail=1; fi
+else
+    echo "== recycleFirst on 2 processors: skipped (no mpirun)"
+fi
 
 echo "== must-fail control: recycleFirst with recycleFraction 0.81"
 c="$WORK/control"

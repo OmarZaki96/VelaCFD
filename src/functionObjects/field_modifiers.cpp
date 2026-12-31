@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <ostream>
+#include <regex>
 #include <stdexcept>
 #include <system_error>
 #include <type_traits>
@@ -34,6 +35,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -152,6 +154,18 @@ void LimitFields::write() {
 
 // ============================================================== reference
 
+namespace {
+// A scalar or vector entry as its components.
+std::vector<double> numbers(const io::Dictionary& dict, const std::string& key) {
+    try {
+        const Vec3 v = dict.get<Vec3>(key);
+        return {v.x, v.y, v.z};
+    } catch (const std::exception&) {
+        return {dict.get<double>(key)};
+    }
+}
+}  // namespace
+
 Reference::Reference(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
@@ -170,7 +184,39 @@ Reference::Reference(Host& host, std::string name, const io::Dictionary& dict)
         cell_ = findCells(host, {position_})[0];
         if (cellPoint_ && cell_ >= 0) weights_ = cellPoint_->weights(position_, cell_);
     }
-    if (dict.findEntry("refValue") && !(sample_ && dict.getOrDefault<std::string>("refValue", "") == "sample")) {
+    if (io::v2412Dialect()) {
+        // OpenFOAM v2412: refValue is a Function1 of time (sample,
+        // functionObjectValue or a constant), read from this dictionary.
+        if (const io::Entry* rv = dict.findEntry("refValue")) {
+            rv->markUsed();
+            std::string kind;
+            if (!rv->isDict()) {
+                try {
+                    kind = dict.get<std::string>("refValue");
+                } catch (const std::exception&) {
+                    kind.clear();  // a number or a vector
+                }
+            }
+            if (kind == "sample") {
+                if (!sample_) throw std::runtime_error(dict.path() + ": refValue sample needs a position");
+                refKind_ = RefKind::Sample;
+            } else if (kind == "functionObjectValue") {
+                refKind_ = RefKind::FunctionObject;
+                refObject_ = dict.get<std::string>("functionObject");
+                refResult_ = dict.get<std::string>("functionObjectResult");
+                if (dict.findEntry("defaultValue")) {
+                    refDefault_ = true;
+                    refDefaultValue_ = numbers(dict, "defaultValue");
+                }
+            } else {
+                refKind_ = RefKind::Constant;
+                refConstant_ = numbers(dict, "refValue");
+            }
+        } else {
+            throw std::runtime_error(dict.path() + ": refValue: keyword not found (OpenFOAM v2412 needs it)");
+        }
+        if (log_) host.log() << "reference " << name_ << "\n    field: " << field_ << "\n\n";
+    } else if (dict.findEntry("refValue") && !(sample_ && dict.getOrDefault<std::string>("refValue", "") == "sample")) {
         io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/refValue",
                               "reference: OpenFOAM v1912 subtracts the value sampled at `position`, or zero without "
                               "one, whatever refValue says");
@@ -214,7 +260,41 @@ void Reference::compute(const fv::VolField<T>& f, std::unique_ptr<fv::VolField<T
         publish(*out, &dims_);
     }
     T ref{};
-    if (sample_) {
+    if (refKind_ != RefKind::V1912) {
+        std::vector<double> v;
+        if (refKind_ == RefKind::Sample) {
+            const T x = sampleValue(f);
+            if constexpr (std::is_same_v<T, Vec3>)
+                v = {x.x, x.y, x.z};
+            else
+                v = {static_cast<double>(x)};
+        } else if (refKind_ == RefKind::Constant) {
+            v = refConstant_;
+        } else {
+            const auto it = host_.functionObjectsByName.find(refObject_);
+            const std::map<std::string, std::vector<double>>* results =
+                it != host_.functionObjectsByName.end() ? &it->second->namedResults() : nullptr;
+            const auto r = results ? results->find(refResult_) : decltype(results->end()){};
+            if (results && r != results->end())
+                v = r->second;
+            else if (refDefault_)
+                v = refDefaultValue_;
+            else
+                throw std::runtime_error("function object " + name_ + ": result " + refResult_ +
+                                         " not found in function object " + refObject_);
+        }
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (v.size() != 3) throw std::runtime_error("function object " + name_ + ": refValue is not a vector");
+            ref = Vec3(static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2]));
+            if (log_)
+                host_.log() << "    Reference value: (" << host_.num(ref.x) << " " << host_.num(ref.y) << " "
+                            << host_.num(ref.z) << ")\n";
+        } else {
+            if (v.size() != 1) throw std::runtime_error("function object " + name_ + ": refValue is not a scalar");
+            ref = static_cast<scalar>(v[0]);
+            if (log_) host_.log() << "    Reference value: " << host_.num(ref) << "\n";
+        }
+    } else if (sample_) {
         ref = sampleValue(f);
         if (log_) {
             if constexpr (std::is_same_v<T, Vec3>) {
@@ -253,7 +333,7 @@ void Reference::write() {
     if (log_) host_.log() << "    functionObjects::reference " << name_ << " writing field: " << result_ << "\n";
     if (scalarResult_) writeField(solvers::toFieldData(*scalarResult_, dims_, "calculated"));
     if (vectorResult_) writeField(solvers::toFieldData(*vectorResult_, dims_, "calculated"));
-    if (log_) host_.log() << "\n";
+    if (log_ && refKind_ == RefKind::V1912) host_.log() << "\n";
 }
 
 // =================================================== hydrostaticPressure
@@ -980,12 +1060,12 @@ namespace {
 // betaStar k omega.
 void proudman(label n, scalar alphaEps, const scalar* rho, scalar rhoInf, bool compressible,
               thermo::ThermoProperties props, const scalar* p, const scalar* T, const scalar* psi, scalar aRef,
-              const scalar* k, const scalar* eps, const scalar* omega, scalar* PA, scalar* LP) {
+              const scalar* k, const scalar* eps, const scalar* omega, scalar betaStar, scalar* PA, scalar* LP) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar a = compressible ? sqrt(props.gamma(p[i], T[i]) / psi[i]) : aRef;
             const scalar r = rho ? rho[i] : rhoInf;
-            const scalar e = eps ? eps[i] : scalar(0.09) * k[i] * omega[i];
+            const scalar e = eps ? eps[i] : betaStar * k[i] * omega[i];
             const scalar Mt = sqrt(scalar(2) * k[i]) / a;
             const scalar P = alphaEps * r * e * Mt * Mt * Mt * Mt * Mt;
             PA[i] = P;
@@ -1020,6 +1100,9 @@ void ProudmanAcousticPower::execute() {
     const fv::volScalarField* rho = th ? host_.rho() : nullptr;
     if (th && !rho) rho = host_.findScalarField("rho");
     const thermo::ThermoProperties props = th ? th->properties() : thermo::ThermoProperties{};
+    // The model's epsilon().
+    const auto* kOmega = dynamic_cast<const models::KOmegaSST*>(&host_.turbulence());
+    const scalar betaStar = kOmega ? kOmega->epsilonCoeff() : scalar(0.09);
     const auto run = [&](bool boundary) {
         auto d = [&](const fv::volScalarField* f) -> const scalar* {
             return f ? (boundary ? f->boundary().data() : f->internal().data()) : nullptr;
@@ -1027,7 +1110,7 @@ void ProudmanAcousticPower::execute() {
         const label n = boundary ? PA_->boundary().size() : PA_->internal().size();
         proudman(n, static_cast<scalar>(alphaEps_), d(rho), static_cast<scalar>(rhoInf_), th != nullptr, props,
                  th ? d(&th->p()) : nullptr, th ? d(&th->T()) : nullptr, th ? d(&th->psi()) : nullptr,
-                 static_cast<scalar>(aRef_), d(&k), d(eps), d(omega),
+                 static_cast<scalar>(aRef_), d(&k), d(eps), d(omega), betaStar,
                  boundary ? PA_->boundary().data() : PA_->internal().data(),
                  boundary ? LP_->boundary().data() : LP_->internal().data());
     };
@@ -2217,7 +2300,7 @@ SetFlow::SetFlow(Host& host, std::string name, const io::Dictionary& dict)
             // faces get phi from the raw face centres as other boundary faces)
             if (t != "zeroGradient" && t != "empty" && pl[i].type != "processor")
                 io::refuse("functionObjects", dict.path() + ": setFlow mode " + mode + " with a " + t + " U patch (" +
-                                                  pl[i].name + "); zeroGradient and empty are implemented");
+                                                  pl[i].name + "); zeroGradient, empty and processor are implemented");
         }
     }
     if (log_) host.log() << name_ << ":\n    operating mode: " << mode << "\n\n";
@@ -2285,13 +2368,15 @@ void SetFlow::execute() {
         // (zeroGradient) patches, so only the cells matter.
         U.setInternal(Uc);
         U.correctBoundaryConditions();
+        if (ctx.nGhosts() > 0) U.updateGhosts();  // (setInternal zeroes them)
         std::vector<scalar> f(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
+        // OpenFOAM's internal faces: processor faces are boundary faces there.
+        const label nif = host_.polyMesh().nInternalFaces();
         if (mode_ == Mode::rotation) {
             f = fv::fvc::flux(U).values().toHost();
         } else if (mode_ == Mode::vortex2D && io::v2412Dialect()) {
             // v2412: the field at the face centres, relative to origin on
             // the internal faces only (as vortex3D); R is not applied.
-            const label nif = ctx.nInternalFaces();
             for (std::size_t k = 0; k < f.size(); ++k) {
                 const Vec3 cf = geo.faceCentres[k];
                 const Vec3 d = static_cast<label>(k) < nif ? cf - origin_ : cf;
@@ -2326,7 +2411,6 @@ void SetFlow::execute() {
         } else {
             // The field at the face centres, relative to origin on the
             // internal faces only (v1912); R is not applied.
-            const label nif = ctx.nInternalFaces();
             for (std::size_t k = 0; k < f.size(); ++k) {
                 const Vec3 cf = geo.faceCentres[k];
                 const Vec3 d = static_cast<label>(k) < nif ? cf - origin_ : cf;
@@ -2346,6 +2430,7 @@ void SetFlow::execute() {
         for (auto& v : f) v = (reverse ? -v : v) * s;
         U.setInternal(Uc);
         U.correctBoundaryConditions();
+        if (ctx.nGhosts() > 0) U.updateGhosts();
         phi.values().assign(f);
     }
     if (log_) {
@@ -2363,6 +2448,241 @@ void SetFlow::write() {
 }  // namespace vela::functionObjects
 
 namespace vela::functionObjects {
+
+// ------------------------------------------------------------------ binField
+namespace {
+// OpenFOAM's Info default: 6 significant digits (%g).
+std::string g6(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g", v);
+    return buf;
+}
+}  // namespace
+
+BinField::BinField(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string model = dict.get<std::string>("binModel");
+    if (model != "singleDirectionUniformBin")
+        throw std::runtime_error("functions/" + name_ + ": binField binModel " + model +
+                                 " is not supported yet (supported: singleDirectionUniformBin)");
+    if (parallel::nRanks() > 1)
+        throw std::runtime_error("functions/" + name_ + ": binField does not run in parallel yet");
+    patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    std::sort(patches_.begin(), patches_.end());
+    patches_.erase(std::unique(patches_.begin(), patches_.end()), patches_.end());
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    std::sort(fields_.begin(), fields_.end());
+    fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
+    if (dict.found("cellZones")) {
+        for (const std::string& zn : dict.get<std::vector<std::string>>("cellZones")) {
+            bool found = false;
+            for (const io::Zone& z : host_.caseRef().meshExtras().cellZones)
+                if (z.name == zn || (isPattern(zn) && std::regex_match(z.name, std::regex(zn)))) {
+                    zoneCells_.push_back(z.labels);
+                    found = true;
+                }
+            if (!found)
+                io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/cellZones",
+                                      "binField: no cellZone " + zn + " (OpenFOAM warns and leaves it out)");
+        }
+    }
+    decompose_ = dict.getOrDefault<bool>("decomposePatchValues", false);
+    // CofR / coordinateSystem set the bin model's coordinate system, which
+    // singleDirectionUniformBin does not use.
+    // v2412 binModel::setCoordinateSystem: a coordinateSystem, else CofR,
+    // else a cartesian system from the dictionary itself (origin required).
+    if (!dict.found("coordinateSystem") && !dict.found("CofR") && !dict.found("origin"))
+        throw std::runtime_error(
+            "functions/" + name_ +
+            ": binField needs CofR or a coordinateSystem (OpenFOAM v2412: entry 'origin' not found)");
+    (void)dict.found("e1");
+    (void)dict.found("e3");
+    const io::Dictionary& bd = dict.subDict("binData");
+    nBin_ = static_cast<int>(bd.get<label>("nBin"));
+    if (nBin_ < 1) throw std::runtime_error("functions/" + name_ + "/binData/nBin: must be at least 1");
+    if (bd.found("min")) min_ = bd.get<double>("min");
+    if (bd.found("max")) max_ = bd.get<double>("max");
+    cumulative_ = bd.getOrDefault<bool>("cumulative", false);
+    dir_ = bd.get<Vec3>("direction");
+    const double m = std::sqrt(dot(dir_, dir_));
+    if (m < 1e-15) throw std::runtime_error("functions/" + name_ + "/binData/direction: must not be zero");
+    dir_ = dir_ / m;
+    if (log_) {
+        auto& log = host_.log();
+        log << "binField " << name_ << ":\n    Activating a set of single-direction bins\n    Employing " << nBin_
+            << " bins\n";
+        if (bd.found("min")) log << "    - min        : " << g6(min_) << "\n";
+        if (bd.found("max")) log << "    - max        : " << g6(max_) << "\n";
+        log << "    - cumulative    : " << (cumulative_ ? 1 : 0)
+            << "\n    - decomposePatchValues    : " << (decompose_ ? 1 : 0) << "\n    - direction     : (" << g6(dir_.x)
+            << " " << g6(dir_.y) << " " << g6(dir_.z) << ")\n\n";
+    }
+    initialise();
+}
+
+// v2412 singleDirectionUniformBin::initialise: limits not given come from
+// the patch face centres and zone cell centres along the direction, the
+// upper one raised by 1e-4 of the span.
+void BinField::initialise() {
+    if (min_ != 1e300 && max_ != 1e300) {
+        width_ = (max_ - min_) / nBin_;
+    } else {
+        const auto& geo = host_.context().mesh().hostGeometry();
+        const auto& pl = host_.context().patches();
+        double lo = 1e300, hi = -1e300;
+        for (label p : patches_)
+            for (label k = 0; k < pl[p].size; ++k) {
+                const double d = dot(geo.faceCentres[static_cast<std::size_t>(pl[p].start + k)], dir_);
+                lo = std::min(lo, d);
+                hi = std::max(hi, d);
+            }
+        for (const auto& cells : zoneCells_)
+            for (label c : cells) {
+                const double d = dot(geo.cellCentres[static_cast<std::size_t>(c)], dir_);
+                lo = std::min(lo, d);
+                hi = std::max(hi, d);
+            }
+        if (lo > hi) throw std::runtime_error("functions/" + name_ + ": binField has no patches/cellZones");
+        hi += 1e-4 * (hi - lo);
+        if (min_ == 1e300) min_ = lo;
+        if (max_ == 1e300) max_ = hi;
+        width_ = (max_ - min_) / nBin_;
+    }
+    if (width_ <= 0)
+        throw std::runtime_error("functions/" + name_ + ": binField max bound must be greater than min bound");
+}
+
+void BinField::execute() {
+    if (log_) host_.log() << "binField " << name_ << ":\n    Calculating bins\n\n";
+    const auto& geo = host_.context().mesh().hostGeometry();
+    const auto& pl = host_.context().patches();
+    const label nInt = host_.context().nInternalFaces();
+    auto whichBin = [&](double d) -> int {
+        if (!(d >= min_ && d <= max_)) return -1;
+        const int b = static_cast<int>(std::floor((d - min_) / width_));
+        return std::min(std::max(b, 0), nBin_ - 1);
+    };
+    for (const std::string& fname : fields_) {
+        const fv::volScalarField* sf = scalarField(fname);
+        const fv::volVectorField* vf = sf ? nullptr : vectorField(fname);
+        if (!sf && !vf) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + fname,
+                                  "binField: field " + fname + " not found (OpenFOAM warns and skips it)");
+            continue;
+        }
+        const int nc = vf ? 3 : 1;
+        const int nData = decompose_ ? 3 : 2;
+        // data[k][bin][component]
+        std::vector<std::vector<std::array<double, 3>>> data(
+            static_cast<std::size_t>(nData),
+            std::vector<std::array<double, 3>>(static_cast<std::size_t>(nBin_), std::array<double, 3>{0, 0, 0}));
+        std::vector<scalar> sIn, sB;
+        std::vector<Vec3> vIn, vB;
+        if (vf) {
+            vIn = vf->internalToHost();
+            vB = vf->boundaryToHost();
+        } else {
+            sIn = sf->internalToHost();
+            sB = sf->boundaryToHost();
+        }
+        auto add = [&](std::array<double, 3>& a, const Vec3& v) {
+            a[0] += v.x;
+            a[1] += v.y;
+            a[2] += v.z;
+        };
+        for (const auto& cells : zoneCells_)
+            for (label c : cells) {
+                const auto ci = static_cast<std::size_t>(c);
+                const int b = whichBin(dot(geo.cellCentres[ci], dir_));
+                if (b < 0) continue;
+                auto& a = data[0][static_cast<std::size_t>(b)];
+                if (vf)
+                    add(a, vIn[ci]);
+                else
+                    a[0] += sIn[ci];
+            }
+        for (label p : patches_)
+            for (label k = 0; k < pl[p].size; ++k) {
+                const auto f = static_cast<std::size_t>(pl[p].start + k);
+                const int b = whichBin(dot(geo.faceCentres[f], dir_));
+                if (b < 0) continue;
+                const auto bf = f - static_cast<std::size_t>(nInt);
+                const auto bi = static_cast<std::size_t>(b);
+                if (!decompose_) {
+                    if (vf)
+                        add(data[1][bi], vB[bf]);
+                    else
+                        data[1][bi][0] += sB[bf];
+                } else if (vf) {
+                    const Vec3& Sf = geo.faceAreas[f];
+                    const Vec3 n = Sf / std::sqrt(dot(Sf, Sf));
+                    const Vec3 vn = n * dot(vB[bf], n);
+                    add(data[1][bi], vn);
+                    add(data[2][bi], vB[bf] - vn);
+                }
+                // decomposePatchValues on a non-vector field: v2412 adds
+                // nothing for the patch faces.
+            }
+        if (cumulative_)
+            for (auto& d : data)
+                for (std::size_t b = 1; b < d.size(); ++b)
+                    for (int c = 0; c < 3; ++c)
+                        d[b][static_cast<std::size_t>(c)] += d[b - 1][static_cast<std::size_t>(c)];
+        if (!toFile_) continue;
+        DatFile& f = file(fname + "Bin");
+        if (!headerWritten_) {
+            f.headerValue("bins", std::to_string(nBin_));
+            f.headerValue("start", f.fmt(min_));
+            f.headerValue("end", f.fmt(max_));
+            f.headerValue("delta", f.fmt(width_));
+            f.headerValue("direction", f.fmt(dir_));
+            const char* axis[3] = {"x co-ords  :", "y co-ords  :", "z co-ords  :"};
+            for (int c = 0; c < 3; ++c) {
+                std::string h = std::string("# ") + axis[c];
+                h.resize(static_cast<std::size_t>(std::max<int>(f.width(), static_cast<int>(h.size()))), ' ');
+                f.os() << h;
+                for (int b = 0; b < nBin_; ++b) {
+                    const Vec3 x = dir_ * (min_ + (b + 1) * width_);
+                    f.os() << '\t' << f.fmt(c == 0 ? x.x : c == 1 ? x.y : x.z);
+                }
+                f.os() << "\n";
+            }
+            f.os() << "#\n";
+            std::string h = "# Time";
+            h.resize(static_cast<std::size_t>(std::max<int>(f.width(), 6)), ' ');
+            f.os() << h;
+            // writeTabbed: a tab, then the name left-justified to the column width.
+            auto comps = [&](const std::string& stem) {
+                std::string c = nc == 1 ? stem : stem + "_x " + stem + "_y " + stem + "_z";
+                if (static_cast<int>(c.size()) < f.width()) c.resize(static_cast<std::size_t>(f.width()), ' ');
+                return c;
+            };
+            for (int b = 0; b < nBin_; ++b) {
+                const std::string ib = "_" + std::to_string(b);
+                f.os() << '\t' << comps("total" + ib) << '\t' << comps("internal" + ib);
+                if (decompose_)
+                    f.os() << '\t' << comps("normal" + ib) << '\t' << comps("tangenial" + ib);
+                else
+                    f.os() << '\t' << comps("patch" + ib);
+            }
+            f.os() << "\n";
+        }
+        f.time(host_.timeName());
+        for (int b = 0; b < nBin_; ++b) {
+            const auto bi = static_cast<std::size_t>(b);
+            for (int c = 0; c < nc; ++c) {
+                double t = 0;
+                for (int k = 0; k < nData; ++k) t += data[static_cast<std::size_t>(k)][bi][static_cast<std::size_t>(c)];
+                f.os() << ' ' << f.fmt(t);
+            }
+            for (int k = 0; k < nData; ++k)
+                for (int c = 0; c < nc; ++c)
+                    f.os() << ' ' << f.fmt(data[static_cast<std::size_t>(k)][bi][static_cast<std::size_t>(c)]);
+        }
+        f.endRow();
+    }
+    headerWritten_ = true;
+}
 
 // ============================================================== valueAverage
 
@@ -2383,147 +2703,165 @@ ValueAverage::ValueAverage(Host& host, std::string name, const io::Dictionary& d
         else if (wt != "approximate")
             throw std::runtime_error(dict.path() + "/windowType: unknown type " + wt + " (none, approximate, exact)");
     }
+    // v1912 restarts every average (its totalTime starts again at deltaT,
+    // so the stored mean drops out); v2412 continues the state stored at
+    // the start time unless resetOnRestart.
+    v2412_ = io::v2412Dialect();
     const bool reset = dict.getOrDefault<bool>("resetOnRestart", false);
     means_.resize(fields_.size());
     windows_.resize(fields_.size());
-    fieldSeen_.assign(fields_.size(), false);
-    if (!reset && !io::foundationDialect()) readRestart(dict);
+    totalTime_.assign(fields_.size(), 0.0);
+    if (v2412_ && !reset) readRestart();
 }
 
-// OpenFOAM v1912/v2412 valueAverage(Base)::readState: each field's
-// totalTime (an exact window's windowTimes/windowValues too) from the
-// object's state dictionary at the start time, its mean from the stored
-// results (<field>Mean).
-void ValueAverage::readRestart(const io::Dictionary& dict) {
-    const std::string props =
+namespace {
+
+// A value as OpenFOAM's primitiveEntry keeps a non-scalar (or a list): its
+// text at the stream precision (writePrecision), read back.
+double atPrecision(double v, int precision) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
+    return std::strtod(buf, nullptr);
+}
+
+// The numbers of an entry's tokens, in order.
+std::vector<double> entryNumbers(const io::Dictionary& d, const std::string& key) {
+    std::vector<double> v;
+    for (const io::Token& t : d.lookupStream(key))
+        if (t.isNumber()) v.push_back(t.number());
+    return v;
+}
+
+// "%.16g" (the properties dictionary is written at precision 16).
+void append16(std::string& out, double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.16g", v);
+    out += buf;
+}
+
+// A value as a dictionary entry writes it: a number, or "( a b c )".
+void appendValue(std::string& out, const std::vector<double>& v) {
+    if (v.size() == 1) {
+        append16(out, v[0]);
+        return;
+    }
+    out += "(";
+    for (double x : v) {
+        out += ' ';
+        append16(out, x);
+    }
+    out += " )";
+}
+
+// "<indent><key><padding to 16>" as OpenFOAM writes a keyword.
+std::string keyword(const std::string& indent, const std::string& key) {
+    return indent + key + std::string(key.size() < 16 ? 16 - key.size() : 1, ' ');
+}
+
+const char* resultTypeName(std::size_t n) {
+    switch (n) {
+        case 1:
+            return "scalar";
+        case 3:
+            return "vector";
+        case 6:
+            return "symmTensor";
+        case 9:
+            return "tensor";
+        default:
+            return "sphericalTensor";
+    }
+}
+
+}  // namespace
+
+void ValueAverage::readRestart() {
+    const std::string path =
         host_.caseRef().dataDir() + "/" + host_.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
-    std::error_code ec;
-    if (!std::filesystem::exists(props, ec)) return;
-    const io::Dictionary all = io::readDictionary(props);
-    const io::Dictionary* st = all.findDict(name_);
+    if (!std::filesystem::exists(path)) return;
+    const io::Dictionary all = io::readDictionary(path);
+    const io::Dictionary* own = all.findDict(name_);
     const io::Dictionary* res = all.findDict("cdf7e925f5746741c316f5fbcf39ad0dfca90775");
-    if (!res) res = all.findDict("results");
-    const io::Dictionary* mine = res ? res->findDict(name_) : nullptr;
-    (void)dict;
+    res = res ? res->findDict(name_) : nullptr;
     for (std::size_t k = 0; k < fields_.size(); ++k) {
-        const io::Dictionary* fd = st ? st->findDict(fields_[k]) : nullptr;
-        if (!fd) continue;
-        double tt = 0;
-        if (fd->readIfPresent("totalTime", tt)) Dt_ = tt;
-        const std::string mean = fields_[k] + "Mean";
-        bool haveMean = false;
-        if (mine) {
-            if (const io::Dictionary* sc = mine->findDict("scalar"); sc && sc->found(mean)) {
-                means_[k] = {sc->get<double>(mean)};
-                haveMean = true;
-            } else if (const io::Dictionary* ve = mine->findDict("vector"); ve && ve->found(mean)) {
-                const std::vector<double> v = ve->get<std::vector<double>>(mean);
-                means_[k] = v;
-                haveMean = true;
-            }
-        }
-        if (haveMean) {
-            namedResults_[mean] = means_[k];
-            fieldSeen_[k] = true;
-        }
-        if (exact_ && fd->found("windowTimes") && fd->found("windowValues")) {
-            const std::vector<double> ages = fd->get<std::vector<double>>("windowTimes");
-            const std::size_t nc = means_[k].empty() ? 1 : means_[k].size();
-            std::vector<double> vals;
-            if (nc == 1) {
-                vals = fd->get<std::vector<double>>("windowValues");
-            } else {
-                for (const Vec3& v : fd->get<std::vector<Vec3>>("windowValues")) {
-                    vals.push_back(v.x);
-                    vals.push_back(v.y);
-                    vals.push_back(v.z);
-                }
-            }
-            if (vals.size() == ages.size() * nc)
-                for (std::size_t i = 0; i < ages.size(); ++i)
-                    windows_[k].emplace_back(ages[i], std::vector<double>(vals.begin() + static_cast<std::ptrdiff_t>(i * nc),
-                                                                          vals.begin() + static_cast<std::ptrdiff_t>((i + 1) * nc)));
+        const io::Dictionary* fd = own ? own->findDict(fields_[k]) : nullptr;
+        if (fd && fd->found("totalTime")) totalTime_[k] = fd->get<double>("totalTime");
+        if (res)
+            for (const char* t : {"scalar", "vector", "symmTensor", "tensor", "sphericalTensor"})
+                if (const io::Dictionary* td = res->findDict(t); td && td->found(fields_[k] + "Mean"))
+                    means_[k] = entryNumbers(*td, fields_[k] + "Mean");
+        if (exact_ && fd && fd->found("windowTimes") && fd->found("windowValues")) {
+            const std::vector<double> t = entryNumbers(*fd, "windowTimes");
+            const std::vector<double> v = entryNumbers(*fd, "windowValues");
+            const std::size_t n = t.empty() ? 0 : static_cast<std::size_t>(t[0]);
+            if (n == 0 || t.size() != n + 1 || v.size() < 1 || (v.size() - 1) % n != 0)
+                throw std::runtime_error(path + ": " + name_ + "/" + fields_[k] + ": unreadable window");
+            const std::size_t nc = (v.size() - 1) / n;
+            for (std::size_t i = 0; i < n; ++i)
+                windows_[k].emplace_back(
+                    t[1 + i], std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(1 + i * nc),
+                                                  v.begin() + static_cast<std::ptrdiff_t>(1 + (i + 1) * nc)));
         }
     }
 }
 
 std::string ValueAverage::stateEntry() const {
-    // (v1912 keeps no totalTime: a restart starts each average again)
-    if (io::foundationDialect() || !io::v2412Dialect()) return {};
-    const int prec = std::max(1, host_.caseRef().control().writePrecision);
-    std::string s;
+    if (!v2412_) return {};
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    std::string s = name_ + "\n{\n";
     for (std::size_t k = 0; k < fields_.size(); ++k) {
-        if (!fieldSeen_[k]) continue;
         s += "    " + fields_[k] + "\n    {\n";
-        if (exact_) {
+        if (exact_ && !windows_[k].empty()) {
             const auto& w = windows_[k];
-            const std::size_t nc = means_[k].size();
-            s += "        windowTimes     " + std::to_string(w.size()) + " (";
+            s += keyword("        ", "windowTimes") + std::to_string(w.size()) + " (";
             for (const auto& [age, vals] : w) {
                 s += ' ';
-                io::appendScalar(s, age, prec);
-                (void)vals;
+                append16(s, atPrecision(age, P));
             }
-            s += " );\n        windowValues    " + std::to_string(w.size()) + " (";
+            s += " );\n" + keyword("        ", "windowValues") + std::to_string(w.size()) + " (";
             for (const auto& [age, vals] : w) {
-                (void)age;
+                std::vector<double> r(vals.size());
+                for (std::size_t c = 0; c < vals.size(); ++c) r[c] = atPrecision(vals[c], P);
                 s += ' ';
-                if (nc == 1) {
-                    io::appendScalar(s, vals[0], prec);
-                } else {
-                    s += "( ";
-                    for (std::size_t c = 0; c < nc; ++c) {
-                        io::appendScalar(s, vals[c], prec);
-                        s += ' ';
-                    }
-                    s += ')';
-                }
+                appendValue(s, r);
             }
             s += " );\n";
         }
-        s += "        totalTime       ";
-        io::appendScalar(s, Dt_, prec);
+        s += keyword("        ", "totalTime");
+        append16(s, totalTime_[k]);
         s += ";\n    }\n";
     }
-    if (s.empty()) return {};
-    return name_ + "\n{\n" + s + "}\n";
+    return s + "}\n";
 }
 
 std::string ValueAverage::resultsEntry() const {
-    if (io::foundationDialect()) return {};
-    const int prec = std::max(1, host_.caseRef().control().writePrecision);
-    std::string sc, ve;
-    const auto pad = [](const std::string& k) { return k.size() < 15 ? k + std::string(16 - k.size(), ' ') : k + " "; };
+    if (!v2412_) return {};
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    // Grouped by type, the types in the order of their first field.
+    std::vector<std::string> order;
+    std::map<std::string, std::string> byType;
     for (std::size_t k = 0; k < fields_.size(); ++k) {
-        if (!fieldSeen_[k]) continue;
-        const std::vector<double>& m = means_[k];
-        const std::string key = fields_[k] + "Mean";
-        // (a scalar result at 16 digits, a vector one as the text it was
-        // stored through, at the write precision)
-        char buf[64];
-        if (m.size() == 1) {
-            std::snprintf(buf, sizeof buf, "%.16g", m[0]);
-            sc += "            " + pad(key) + buf + ";\n";
-        } else if (m.size() == 3) {
-            ve += "            " + pad(key) + "( ";
-            for (std::size_t c = 0; c < 3; ++c) {
-                std::snprintf(buf, sizeof buf, "%.*g", prec, m[c]);
-                ve += std::string(buf) + " ";
-            }
-            ve += ");\n";
-        }
+        if (means_[k].empty()) continue;
+        const std::string t = resultTypeName(means_[k].size());
+        if (!byType.count(t)) order.push_back(t);
+        std::string& e = byType[t];
+        e += keyword("            ", fields_[k] + "Mean");
+        std::vector<double> m = means_[k];
+        if (m.size() > 1)
+            for (double& x : m) x = atPrecision(x, P);
+        appendValue(e, m);
+        e += ";\n";
     }
-    if (sc.empty() && ve.empty()) return {};
+    if (order.empty()) return {};
     std::string s = "    " + name_ + "\n    {\n";
-    if (!sc.empty()) s += "        scalar\n        {\n" + sc + "        }\n";
-    if (!ve.empty()) s += "        vector\n        {\n" + ve + "        }\n";
+    for (const std::string& t : order) s += "        " + t + "\n        {\n" + byType[t] + "        }\n";
     return s + "    }\n";
 }
 
 void ValueAverage::execute() {
     const double dt = host_.deltaT();
-    Dt_ += dt;
-    const double beta = window_ > 0 && Dt_ - dt >= window_ ? dt / window_ : dt / Dt_;
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    for (double& T : totalTime_) T += dt;
     const auto it = host_.functionObjectsByName.find(source_);
     const std::map<std::string, std::vector<double>>* results =
         it != host_.functionObjectsByName.end() ? &it->second->namedResults() : nullptr;
@@ -2533,21 +2871,19 @@ void ValueAverage::execute() {
         if (!results) continue;
         const auto r = results->find(fields_[k]);
         if (r == results->end()) continue;
+        const double Dt = totalTime_[k];
+        const double beta = window_ > 0 && Dt - dt >= window_ ? dt / window_ : dt / Dt;
         std::vector<double>& m = means_[k];
         if (m.size() != r->second.size()) m.assign(r->second.size(), 0.0);
-        // As v1912, vector results pass through text at writePrecision.
-        const int P = host_.caseRef().control().writePrecision;
+        // Non-scalar results (and means: getResult of the last setResult)
+        // pass through text at writePrecision, as OpenFOAM's
+        // primitiveEntry keeps them; scalars are kept as numbers.
+        const bool asText = m.size() > 1;
+        if (asText && !exact_)
+            for (double& x : m) x = atPrecision(x, P);
         for (std::size_t c = 0; c < m.size(); ++c) {
             double v = r->second[c];
-            if (m.size() == 3) {
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.*g", P, v);
-                v = std::strtod(buf, nullptr);
-                // (the previous mean too: OpenFOAM reads it back from the
-                // vector result it stored)
-                std::snprintf(buf, sizeof(buf), "%.*g", P, m[c]);
-                m[c] = std::strtod(buf, nullptr);
-            }
+            if (asText) v = atPrecision(v, P);
             if (!exact_) m[c] = (1 - beta) * m[c] + beta * v;
             current[k].push_back(v);
         }
@@ -2555,6 +2891,8 @@ void ValueAverage::execute() {
             // valueAverageBase EXACT: age the stored values, drop those
             // older than the window, add this one, then the time-weighted
             // mean of the piecewise-constant history over the oldest age.
+            // v2412 keeps the times and values in its state dictionary as
+            // text at writePrecision.
             auto& w = windows_[k];
             for (auto& [age, vals] : w) age += dt;
             while (!w.empty() && w.front().first > window_) w.pop_front();
@@ -2569,10 +2907,15 @@ void ValueAverage::execute() {
                 }
                 m[c] /= w.front().first;
             }
+            if (v2412_)
+                for (auto& [age, vals] : w) {
+                    age = atPrecision(age, P);
+                    for (double& x : vals) x = atPrecision(x, P);
+                }
         }
         found[k] = true;
-        fieldSeen_[k] = true;
         namedResults_[fields_[k] + "Mean"] = m;
+        found[k] = true;
     }
     std::ostream& log = host_.log();
     if (log_) {
@@ -3131,7 +3474,7 @@ ColumnAverage::ColumnAverage(Host& host, std::string name, const io::Dictionary&
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
         Item it;
         it.field = f;
-        it.result = name_ + ":columnAverage(" + f + ")";
+        it.result = scopedName("columnAverage(" + f + ")");
         items_.push_back(std::move(it));
     }
 }
@@ -3140,35 +3483,22 @@ template <class T>
 void ColumnAverage::average(const fv::VolField<T>& src, fv::VolField<T>& out, const io::FieldData& original) const {
     const std::vector<T> x = src.internalToHost();
     std::vector<T> b = src.boundaryToHost();
-    std::vector<std::array<double, 3>> sum(count_.size(), {0.0, 0.0, 0.0});
-    const auto comp = [](const T& v, int d) -> double {
-        if constexpr (std::is_same_v<T, Vec3>) {
-            return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z);
-        } else {
-            (void)d;
-            return static_cast<double>(v);
-        }
-    };
-    constexpr int nc = std::is_same_v<T, Vec3> ? 3 : 1;
+    // (Three sums per column even for a scalar, as before: the extra ones
+    // stay zero; a symmTensor's six components.)
+    constexpr int nc = FieldTraits<T>::nComponents;
+    constexpr std::size_t ns = nc > 3 ? std::size_t(nc) : 3;
+    std::vector<double> sum(count_.size() * ns, 0.0);
     for (std::size_t c = 0; c < x.size(); ++c)
         for (int d = 0; d < nc; ++d)
-            sum[static_cast<std::size_t>(column_[c])][static_cast<std::size_t>(d)] += comp(x[c], d);
-    if (parallel::nRanks() > 1) {
-        std::vector<double> flat;
-        for (const auto& v : sum) flat.insert(flat.end(), v.begin(), v.end());
-        flat = sumOverProcessors(flat);
-        for (std::size_t k = 0; k < sum.size(); ++k)
-            for (std::size_t d = 0; d < 3; ++d) sum[k][d] = flat[3 * k + d];
-    }
+            sum[static_cast<std::size_t>(column_[c]) * ns + static_cast<std::size_t>(d)] +=
+                static_cast<double>(FieldTraits<T>::cmpt(x[c], d));
+    if (parallel::nRanks() > 1) sum = sumOverProcessors(sum);
     std::vector<T> y(x.size());
     for (std::size_t c = 0; c < x.size(); ++c) {
         const std::size_t k = static_cast<std::size_t>(column_[c]);
-        if constexpr (std::is_same_v<T, Vec3>) {
-            y[c] = Vec3{static_cast<scalar>(sum[k][0] / count_[k]), static_cast<scalar>(sum[k][1] / count_[k]),
-                        static_cast<scalar>(sum[k][2] / count_[k])};
-        } else {
-            y[c] = static_cast<scalar>(sum[k][0] / count_[k]);
-        }
+        for (int d = 0; d < nc; ++d)
+            FieldTraits<T>::setCmpt(y[c], d,
+                                    static_cast<scalar>(sum[k * ns + static_cast<std::size_t>(d)] / count_[k]));
     }
     // zeroGradient (and kqRWallFunction) patches follow the new cell values.
     const PolyMesh& mesh = host_.polyMesh();
@@ -3204,6 +3534,14 @@ void ColumnAverage::execute() {
                 publish(*it.v, &it.original.dimensions);
             }
             average(*x, *it.v, it.original);
+        } else if (const fv::VolField<SymmTensor>* x = host_.context().registry().symmTensorField(it.field)) {
+            // (A symmTensor field read from the case: postProcess, readFields.)
+            if (!it.t) {
+                it.original = readStartField(it.field);
+                it.t =
+                    std::make_unique<fv::VolField<SymmTensor>>(host_.context(), it.result, SymmTensor{}, "calculated");
+            }
+            average(*x, *it.t, it.original);
         } else {
             throw std::runtime_error("function object " + name_ + ": field " + it.field + " not found");
         }
@@ -3214,6 +3552,7 @@ void ColumnAverage::write() {
     for (const Item& it : items_) {
         if (it.s) writeField(solvers::toFieldData(*it.s, it.original));
         if (it.v) writeField(solvers::toFieldData(*it.v, it.original));
+        if (it.t) writeField(solvers::toFieldData(*it.t, it.original));
     }
 }
 
