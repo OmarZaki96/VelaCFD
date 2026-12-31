@@ -12,6 +12,9 @@
 # tight solver tolerances and the tutorial's Qdot function object, against OpenFOAM 13's and 14's own iteration 151
 # (data/foundationLtsRestart.tar.gz). VelaCFD had used the stored Qdot:
 # rDeltaT 9x and U 0.3 off.
+# The OpenFOAM 14 run has constant/chemistryProperties only as
+# chemistryProperties.orig, which OpenFOAM 13/14 read when the file itself is
+# missing (as SandiaD_LTS ships it; Vela refused the reactions before).
 # Must-fail control: maxCo 0.9 against the maxCo 1 results.
 #
 # Usage: tests/io/foundation_lts_restart_validation.sh <build-dir> [work-dir]
@@ -40,6 +43,7 @@ run() {  # name version [edit]
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object functions; }\n#includeFunc Qdot\n' \
         > "$c/system/functions"
     [ -z "${3:-}" ] || sed -i "$3" "$c/system/fvSolution"
+    [ "$2" != 14 ] || mv "$c/constant/chemistryProperties" "$c/constant/chemistryProperties.orig"
     (cd "$c" && OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} "$BUILD/vela" > log.vela 2>&1 < /dev/null) ||
         { tail -20 "$c/log.vela"; echo "FAIL: $1: VelaCFD did not run"; exit 1; }
 }
