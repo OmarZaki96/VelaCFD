@@ -454,7 +454,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
             // v2412 writes a set in hash order: model the table (created
             // with 16384 buckets by new and clear).
             // (OpenFOAM 13/14: topoSet::New(..., 10000), also 16384 buckets.)
-            const bool hashOrder = !st.zone && (io::foundationDialect() || io::esiVersion() >= 2412);
+            const bool hashOrder = !st.zone && (io::foundationDialect() || io::esiSince(2006));
             LabelHashModel hash(16384);
             // The order a source inserts its labels in (ascending unless set).
             std::vector<label> sourceOrder;
