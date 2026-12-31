@@ -498,18 +498,21 @@ void orderCyclicHalves(const PolyMesh& mesh, const MeshGeometry& geo, const std:
                 A -= h.R;
                 const Vec3 rhs = g1.centre - dot(h.R, g0.centre);
                 Tensor M{};
+                const scalar ax[3] = {axis.x, axis.y, axis.z};
+                const scalar rh[3] = {rhs.x, rhs.y, rhs.z};
                 for (int r = 0; r < 3; ++r)
                     for (int col = 0; col < 3; ++col) {
                         scalar s = 0;
-                        for (int k = 0; k < 3; ++k) s += (&A.xx)[3 * k + r] * (&A.xx)[3 * k + col];
-                        (&M.xx)[3 * r + col] = s + (&axis.x)[r] * (&axis.x)[col];
+                        for (int k = 0; k < 3; ++k) s += A[3 * k + r] * A[3 * k + col];
+                        M[3 * r + col] = s + ax[r] * ax[col];
                     }
-                Vec3 b{};
+                scalar bb[3];
                 for (int r = 0; r < 3; ++r) {
                     scalar s = 0;
-                    for (int k = 0; k < 3; ++k) s += (&A.xx)[3 * k + r] * (&rhs.x)[k];
-                    (&b.x)[r] = s + (&axis.x)[r] * dot(axis, g0.centre);
+                    for (int k = 0; k < 3; ++k) s += A[3 * k + r] * rh[k];
+                    bb[r] = s + ax[r] * dot(axis, g0.centre);
                 }
+                const Vec3 b{bb[0], bb[1], bb[2]};
                 h.c = solve3(M, b);
             }
             candidates = {h};

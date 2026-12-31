@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/fv_dicts.hpp"
 
+#include <cctype>
 #include <cstdlib>
 #include <stdexcept>
 
@@ -11,9 +12,6 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/token.hpp"
-
-#include <cctype>
-#include <stdexcept>
 
 namespace vela::fv {
 
@@ -69,6 +67,16 @@ DivScheme FvSchemes::div(const std::string& term) const {
 }
 LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
     return parseLaplacianScheme(entry("laplacianSchemes", term));
+}
+LaplacianScheme FvSchemes::viscousLaplacian(const std::string& gamma, const std::string& U) const {
+    // OpenFOAM 13 and 14 interpolate the viscosity themselves
+    // (linearViscousStress) and pass the face field on: the scheme is looked
+    // up under the interpolated field's name, and the interpolation it names
+    // is not used.
+    if (!io::foundationDialect()) return laplacian("laplacian(" + gamma + "," + U + ")");
+    LaplacianScheme s = laplacian("laplacian(interpolate(" + gamma + ")," + U + ")");
+    s.harmonic = false;
+    return s;
 }
 SnGradScheme FvSchemes::snGrad(const std::string& term) const {
     // OpenFOAM 13 fvSchemes: no snGradSchemes reads as { default corrected; }.
@@ -348,11 +356,25 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
 namespace {
 CaseLocal<double> relaxationTimeValue(0);  // per case (vela ensemble)
 double& relaxationTime() { return relaxationTimeValue.get(); }
+CaseLocal<bool> foundationSteadyRelaxation(false);  // per case (vela ensemble)
+double relaxFactorOf(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name, bool final);
 }  // namespace
 
 void setRelaxationTime(double t) { relaxationTime() = t; }
+void setFoundationSteadyRelaxation(bool on) { foundationSteadyRelaxation.get() = on; }
 
 double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name, bool final) {
+    // (The field factors of p and rho follow the pressure corrector.)
+    if (kind == "equations" && foundationSteadyRelaxation.get()) final = true;
+    return relaxFactorOf(fvSolution, kind, name, final);
+}
+
+double relaxFactorAsNamed(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name) {
+    return relaxFactorOf(fvSolution, kind, name, false);
+}
+
+namespace {
+double relaxFactorOf(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name, bool final) {
     // On the final outer iteration only "<name>Final" applies (patterns and
     // "default" included), so the final iteration is unrelaxed unless a
     // Final factor is given, as in OpenFOAM v1912 and OpenFOAM-dev.
@@ -385,5 +407,6 @@ double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, co
     }
     return io::relaxationFactor(fvSolution, kind, key, -1);
 }
+}  // namespace
 
 }  // namespace vela::fv

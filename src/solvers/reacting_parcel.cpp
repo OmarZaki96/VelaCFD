@@ -139,8 +139,10 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     }
     // createRadiationModel.H.
     radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
-    if (radiation_)
+    if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+        radiation_->setHeatRelease(&Qdot());
+    }
     if (radiation_ && foundation_) {
         // OpenFOAM 13: the radiation fvModel corrects in the energy
         // equation's source (after the species).
@@ -1148,7 +1150,7 @@ void ReactingParcelSolver::foundationStep() {
     // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
     // before prePredictor solves rhoEqn in the first iteration.
     storePrevIterRho();
-    solveContinuity();
+    if (!foundationSimpleRho()) solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;

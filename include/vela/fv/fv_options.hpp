@@ -59,6 +59,9 @@ struct OptionsHost {
     const volScalarField* mu = nullptr;
     // The thermophysical model (energy options); null in incompressible runs.
     const thermo::FluidThermo* thermo = nullptr;
+    // OpenFOAM 13/14 solid regions solve e where VelaCFD solves h (Cp = Cv):
+    // the name of VelaCFD's equation, which then also takes options on e.
+    std::string solidEnergyName = {};
     // Compressible solvers: the discretisation schemes and the turbulent
     // viscosity nut (null when laminar), for viscousDissipation.
     const FvSchemes* schemes = nullptr;
@@ -413,6 +416,9 @@ bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b);
 
 // Kernels and helpers shared by the option implementations.
 namespace options_detail {
+// The directory holding this rank's mesh, fields and <time>/uniform state:
+// the processor directory in decomposed runs.
+std::string processorCaseDir(const std::string& caseDir);
 // Cell containing `pt` (cells sorted by centre distance, first whose face
 // planes enclose the point), or -1 when outside the mesh.
 label findCell(const OptionsHost& host, const Vec3& pt);

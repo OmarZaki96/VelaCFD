@@ -32,6 +32,7 @@
 # layers skip, so an exposed face takes the nearest patch) and "track"
 # (explicit feature edges on mesh faces: v2412's particle tracking) and
 # "curv" (a cylinder with curvatureLevel: curvature-based levels) and
+# "curvr" (the same at levels 1-2: curvature refinement by radius) and
 # "split" (a rotated box snapped to its edges with face splitting) and
 # "sym" (the foil between two tilted symmetryPlanes) and "fzn" (the rotated
 # box with three surface regions as a zoned surface with faceZoneNaming
@@ -68,7 +69,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/snappyHexMesh2412"
 V2606=${SNAPPY_V2606:-}
-CASES="case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo dist"
+CASES="case zone feat foil strict buf shrink lap gap inpts leak hole track curv curvr sint split sym fzn geo dist"
 [ -n "$V2606" ] && REF="$HERE/data/snappyHexMesh2606" CASES="lap har"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
@@ -175,7 +176,7 @@ addLayers false;'
 snap false;
 addLayers false;'
         free=false
-    elif [ "$zone" = curv ]; then
+    elif [ "$zone" = curv ] || [ "$zone" = curvr ]; then
         # "curv": castellation only; a cylinder STL with curvatureLevel:
         # v2412 sets each triangle's level from the measured surface
         # curvature (zeroed around the sharp rims) and refines the cells
@@ -184,6 +185,11 @@ addLayers false;'
         mkdir -p "$d/constant/triSurface"
         python3 "$HERE/make_snappy2412_cylinder.py" "$d/constant/triSurface/cyl.stl"
         surf='ball { level (0 0); curvatureLevel (10 0 3 -1); }'
+        # "curvr": levels 1-2, so the cells are also refined for curvature
+        # where two hits' radius of curvature is below the cell size
+        # (highCurvature with a length scale, as any surface has a
+        # curvatureLevel).
+        [ "$zone" = curvr ] && surf='ball { level (1 2); curvatureLevel (10 0 3 -1); }'
         steps='castellatedMesh true;
 snap false;
 addLayers false;'
@@ -396,7 +402,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo" "$WORK/dist" "$WORK/har" "$WORK/harbasic"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/curvr" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo" "$WORK/dist" "$WORK/har" "$WORK/harbasic"
 make_case "$WORK/case" 0.42
 if [ -n "$V2606" ]; then
     # (the v2606 lap case as a v2412 case)
@@ -417,6 +423,7 @@ make_case "$WORK/har" 0.42 har
 make_case "$WORK/harbasic" 0.42 harbasic
 make_case "$WORK/track" 0.42 track
 make_case "$WORK/curv" 0.42 curv
+make_case "$WORK/curvr" 0.42 curvr
 make_case "$WORK/sint" 0.42 sint
 make_case "$WORK/split" 0.42 split
 make_case "$WORK/gap" 0.42 gap
@@ -430,7 +437,7 @@ make_case "$WORK/dist" 0.42 dist
 # Case dir -> its reference (the main case at the top, "zone" below it).
 refdir() {
     [ -n "$V2606" ] && { case "$(basename "$1")" in har | harbasic) echo "$REF/har" ;; *) echo "$REF/lap" ;; esac; return; }
-    case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym | fzn | geo | dist) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac
+    case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | curvr | sint | split | sym | fzn | geo | dist) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then

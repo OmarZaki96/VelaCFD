@@ -234,6 +234,9 @@ public:
     // (correctBoundaryConditions, evaluateCoupled, evaluateBoundaries).
     void holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces);
     bool ghostsHeldAtOwn() const { return heldAtOwn_; }
+    // The ghosts were held when the old level was stored: oldTime()'s ghost
+    // slots, not the neighbours' old cells, are the old processor values.
+    bool oldGhostsHeld() const { return oldGhostsHeld_ && oldNumbering_ == ctx_->ghostNumbering(); }
     // The processor ghosts keep their current values (the neighbours' cells
     // now) until the field's next evaluation, as OpenFOAM's processor patch
     // values do when the cells change without a boundary update.
@@ -243,6 +246,13 @@ public:
     // (OpenFOAM computes a result's processor values from its operands'
     // processor values, and evaluateLocal leaves them).
     void holdProcessorGhostsAsComputed();
+    // The ghost slots of these coupled faces hold the given values (one per
+    // face: processor patch values read from a file) until then.
+    void holdGhostsUntilEvaluated(const Array<label>& coupledFaces, const std::vector<T>& values);
+    // The cells changed without a boundary update (OpenFOAM's
+    // fvConstraints::constrain(field)): coupled patches follow the cells,
+    // held processor ghosts and every other patch keep their values.
+    void cellsChanged();
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:
@@ -260,12 +270,15 @@ private:
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<label> frozenSlots_;       // freezeGhosts
     Array<T> frozenValues_;
+    long frozenNumbering_ = 0;  // FvContext::ghostNumbering() of the slots
     bool heldAtOwn_ = false;  // holdGhostsAtOwnUntilEvaluated
     void releaseHeldGhosts();
     void holdProcessorGhosts(bool fill);
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     bool freshOld_ = false;
+    bool oldGhostsHeld_ = false;
+    long oldNumbering_ = 0;  // FvContext::ghostNumbering() of the old level
     Array<T> restartOld_, restartOldB_;
     bool hasRestartOld_ = false;
     long long timeIndex_ = 0;

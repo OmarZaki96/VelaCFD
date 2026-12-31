@@ -1,0 +1,1 @@
+- Decomposed OpenFOAM 13/14 cases on moving or refining meshes do not keep the processor values of `U` read at the start (or mapped after a refinement) past a mesh change, and held processor values are dropped when moving non-conformal couples are stitched again.

@@ -160,7 +160,9 @@ compare() {  # case-dir version|rst26 [time]
     python3 "$FIELDS" "$1/$t/air" "$ref/air" 1e-8 T@300 || ok=1
     python3 "$FIELDS" "$1/$t/air" "$ref/air" 1e-6 U p_rgh@100000 || ok=1
     python3 "$PATCHES" "$1/$t/air" "$ref/air" 1e-9 qr || ok=1
-    python3 "$FIELDS" "$1/$t/floor" "$ref/floor" 1e-8 T@300 || ok=1
+    # The floor moves only ~1e-8 K from 300 K in the coarse external-load
+    # case: a difference of a few ulps of 300 K (6e-14 each) always passes.
+    python3 "$FIELDS" --abs 3e-13 "$1/$t/floor" "$ref/floor" 1e-8 T@300 || ok=1
     python3 "$FIELDS" "$1/$t/solid" "$ref/solid" "$tsolid" T@300 || ok=1
     return $ok
 }

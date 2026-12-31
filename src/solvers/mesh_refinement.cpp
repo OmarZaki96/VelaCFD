@@ -2015,6 +2015,15 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
         UfOld_ = Uf_.clone();
     }
+    // OpenFOAM 13/14's refiner: the stitcher reconnects the changed mesh
+    // (fvMeshStitcher::postUnconformVolFields), so the face velocity of every
+    // stitched and error face is the interpolate of the mapped U, not its
+    // value before the change. (A moving mesh does this after its move.)
+    if (!st->meshToMesh && io::foundationDialect() && Uf_.size() == ctx_->view().m.nFaces &&
+        std::getenv("VELA_REFINER_STITCHED_UF") == nullptr) {
+        const NonConformalStitchLayout L = nonConformalStitchLayout(*mesh_);
+        if (!L.sides.empty() || !L.origs.empty()) stitchedFaceVelocity(L, false);
+    }
     if (amiTopo_ && !amiTopo_->V0.empty()) {
         mesh_->presetTopoChangeOldVolumes(std::move(amiTopo_->V0), std::move(amiTopo_->V00));
         amiTopo_->V0.clear();

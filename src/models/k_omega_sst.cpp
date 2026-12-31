@@ -174,7 +174,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
 
     patchInternalStart(omega_, omegaWallPatches_);
     bound(k_, kMin_);
-    bound(omega_, omegaMin_);
+    if (!foundation_) bound(omega_, omegaMin_);  // OpenFOAM 13/14: boundOmega, in validate()
 }
 
 void KOmegaSST::meshMoved() {
@@ -276,7 +276,8 @@ void KOmegaSST::validate() {
 void KOmegaSST::storeOldTimes() {
     k_.storeOldTime();
     // As KEpsilon::storeOldTimes: the first old level after the wall function.
-    if (foundation_ && type() == "kOmegaSST" && omega_.nOldTimes() == 0 && !omega_.hasRestartOldTime())
+    if (foundation_ && type() == "kOmegaSST" && omega_.nOldTimes() == 0 && !omega_.hasRestartOldTime() &&
+        (!rebuiltOnChangedMesh_ || std::getenv("VELA_REBUILT_WALL_OLD_TIME") != nullptr))
         lazyOld_ = true;
     else
         omega_.storeOldTime();
@@ -403,7 +404,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     // patches after the wall function (evaluateCoupled<coupledFvPatch>).
     if (!io::v2412Dialect() && !omegaWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
-        if (slots.size() > 0) omega_.freezeGhosts(slots);
+        if (slots.size() > 0 && !omega_.ghostsFrozen()) omega_.freezeGhosts(slots);
     }
     // (A processor without wall faces holds them too: the exchange above is
     // with every neighbour, and it sees the old wall cells as well.)

@@ -30,6 +30,14 @@
 # v2412 the same way; VelaCFD ignored the entry before (the floor took the
 # sun under the plate). Must-fail control: the plate transparent.
 #
+# Stage fixed: the same case with sunDirConstant and the given sunDirection.
+# The fair-weather irradiance takes the calendar at time 0 (v2412's
+# calculateBetaTheta reads the time only when tracking; Vela took the start
+# time, a day later), and v2412 sets the solar calculator's gridUp only
+# where it computes the sun direction, so with a given direction it stays
+# zero and the sky and ground terms treat every face as a vertical wall.
+# Must-fail control: C 0.0592 instead of 0.0581.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored results.
 #
 # Usage: tests/heatTransfer/v2412_solar_tracking_validation.sh <build-dir> [work-dir]
@@ -97,6 +105,17 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in $QFIELDS; do gzip -9c "$c/$t/$f" > "$DATA/ref/$t/$f.gz"; done
     done
     for f in T U p_rgh; do gzip -9c "$c/$END/$f" > "$DATA/ref/$END/$f.gz"; done
+    c="$WORK/reference-fixed"
+    fresh "$c"
+    sed -i 's/sunDirectionModel       sunDirTracking;/sunDirectionModel       sunDirConstant;/' \
+        "$c/constant/radiationProperties"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && buoyantPimpleFoam > log.run 2>&1)
+    rm -rf "${DATA:?}/ref-fixed"
+    for t in $TIMES; do
+        mkdir -p "$DATA/ref-fixed/$t"
+        for f in $QFIELDS; do gzip -9c "$c/$t/$f" > "$DATA/ref-fixed/$t/$f.gz"; done
+    done
+    for f in T U p_rgh; do gzip -9c "$c/$END/$f" > "$DATA/ref-fixed/$END/$f.gz"; done
     echo "reference written to $DATA/ref"
     exit 0
 fi
@@ -185,6 +204,45 @@ echo "== must-fail controls"
 control "sun clock at 34 h" 's/startTime               10;/startTime               34;/' constant/radiationProperties
 control "no update at the first step" 's/sunTrackingUpdateInterval 1;/sunTrackingUpdateInterval 86402;/' constant/radiationProperties
 control "absorptivity 0.71" '/".\*"/,/}/ s/absorptivity (0.3 0.7)/absorptivity (0.3 0.71)/' constant/boundaryRadiationProperties
+
+echo "== fixed: sunDirConstant with a given sunDirection, against stored OpenFOAM v2412 results"
+rm -rf "${WORK:?}/ref-fixed"
+for t in $TIMES; do
+    mkdir -p "$WORK/ref-fixed/$t"
+    for f in $QFIELDS; do gunzip -c "$DATA/ref-fixed/$t/$f.gz" > "$WORK/ref-fixed/$t/$f"; done
+done
+for f in T U p_rgh; do gunzip -c "$DATA/ref-fixed/$END/$f.gz" > "$WORK/ref-fixed/$END/$f"; done
+fixedCase() {
+    fresh "$1"
+    sed -i 's/sunDirectionModel       sunDirTracking;/sunDirectionModel       sunDirConstant;/' \
+        "$1/constant/radiationProperties"
+    grep -q sunDirConstant "$1/constant/radiationProperties" || { echo "fixed: the edit changed nothing"; return 1; }
+}
+compareFixed() {
+    local ok=0 t
+    for t in $TIMES; do
+        echo "  t = $t"
+        python3 "$PATCHES" "$1/$t" "$WORK/ref-fixed/$t" 1e-9 $QFIELDS || ok=1
+    done
+    python3 "$FIELDS" "$1/$END" "$WORK/ref-fixed/$END" 1e-7 T@300 U || ok=1
+    return $ok
+}
+fx="$WORK/fixed"
+fixedCase "$fx" || fail=1
+run "$fx"
+compareFixed "$fx" || { echo "FAILED"; fail=1; }
+fxc="$WORK/fixed-control"
+fixedCase "$fxc" || fail=1
+sed -i 's/C       0.058064516129;/C       0.0592;/' "$fxc/constant/radiationProperties"
+grep -q "C       0.0592;" "$fxc/constant/radiationProperties" || { echo "fixed control: the edit changed nothing"; fail=1; }
+run "$fxc" || { echo "fixed control: the run failed"; fail=1; }
+if compareFixed "$fxc" > "$fxc/compare.log" 2>&1; then
+    cat "$fxc/compare.log"
+    echo "must-fail control (fixed, C 0.0592) PASSED: the comparison cannot see it"
+    fail=1
+else
+    echo "  must-fail control (fixed, C 0.0592): fails as required"
+fi
 
 if [ $fail = 0 ]; then
     echo "== v2412 solarLoad sun tracking validation: PASS"

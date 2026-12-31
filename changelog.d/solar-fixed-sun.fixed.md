@@ -1,0 +1,2 @@
+- solarLoad with a fixed sun direction (sunDirConstant) takes the fair-weather irradiance from the calendar at time 0, as every OpenFOAM release does; runs from a later start time used that time.
+- v2412/v2606 solarLoad with a given sunDirection: the sky and ground terms treat every face as a vertical wall, as v2412 does (its gridUp stays zero then).

@@ -31,6 +31,24 @@ std::string SolverPerformance::str(int precision) const {
     return buf;
 }
 
+bool trapsFloatingPoint() {
+    static const bool trap = [] {
+        const char* e = std::getenv("FOAM_SIGFPE");
+        const std::string v = e ? e : "";
+        return !(v == "false" || v == "off" || v == "no" || v == "0" || v == "n" || v == "f");
+    }();
+    return trap;
+}
+
+void SolverPerformance::requireFinite() const {
+    const auto finite = [](scalar v) { return v - v == 0; };
+    if (finite(initialResidual) && finite(finalResidual)) return;
+    if (!trapsFloatingPoint()) return;
+    throw std::runtime_error("floating point exception: the solution of " + (fieldName.empty() ? "x" : fieldName) +
+                             " is not finite (NaN or infinity; " + str() +
+                             "): the run has diverged. FOAM_SIGFPE=false goes on regardless, as in OpenFOAM");
+}
+
 scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
                   Span<scalar> tmp) {
     if (A.noNorm()) return 1;

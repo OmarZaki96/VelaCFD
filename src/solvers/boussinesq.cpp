@@ -359,7 +359,9 @@ void BoussinesqSolver::solveTemperature(bool transient, bool finalIter) {
 // ------------------------------------------------------------- SIMPLE
 
 BoussinesqSimpleSolver::BoussinesqSimpleSolver(const std::string& caseDir, std::ostream& log)
-    : BoussinesqSolver(caseDir, log, "SIMPLE") {}
+    : BoussinesqSolver(caseDir, log, "SIMPLE") {
+    fv::setFoundationSteadyRelaxation(io::foundationCompressibleForms());
+}
 
 void BoussinesqSimpleSolver::iterate() {
     clearSolverRecords();

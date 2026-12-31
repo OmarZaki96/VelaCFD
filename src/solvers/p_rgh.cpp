@@ -585,7 +585,7 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
             // previous iterate (OpenFOAM's field relaxation does not
             // re-evaluate the boundary); the momentum corrector then uses
             // the flux of the relaxed pressure.
-            const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.transient && o.finalOuter);
+            const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, relaxFinal(o));
             if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == p.internal().size()) {
                 const scalar a = static_cast<scalar>(alpha);
                 const scalar* prev = pPrevIter_.data();

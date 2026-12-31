@@ -13,6 +13,7 @@
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
@@ -683,6 +684,15 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
             if (!region.empty()) p /= region;
             p /= f;
             if (!fs::exists(p)) continue;
+            // OpenFOAM 13/14 read fvModels from constant/ and fvConstraints
+            // from system/ only (fvOptions is their fallback): a file in the
+            // other directory is never read.
+            if (std::string(f) == "fvModels" ? std::string(top) == "system" : std::string(top) == "constant") {
+                io::notices().ignored(std::string(top) + (region.empty() ? "" : "/" + region) + "/" + f, f,
+                                      std::string("OpenFOAM reads ") + f + " from " +
+                                          (std::string(f) == "fvModels" ? "constant/" : "system/") + " only");
+                continue;
+            }
             r.source += (r.source.empty() ? "" : ", ") + std::string(top) + "/" + f;
             const Dictionary d = readDictionary(p.string(), po);
             for (const Entry* e : d.entries()) {
@@ -703,7 +713,26 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     }
                 }
                 const Dictionary& o = flat;
-                const std::string type = o.getOrDefault<std::string>("type", "");
+                // OpenFOAM 13/14 still select some models by their earlier
+                // names (addBackwardCompatibleToRunTimeSelectionTable).
+                static const std::map<std::string, std::string> earlierNames = {
+                    {"actuationDiskSource", "actuationDisk"},
+                    {"radialActuationDiskSource", "radialActuationDisk"},
+                    {"explicitPorositySource", "porosityForce"},
+                    {"interRegionExplicitPorositySource", "interRegionPorosityForce"},
+                    {"effectivenessHeatExchangerSource", "effectivenessHeatExchanger"},
+                    {"sixDoFAccelerationSource", "sixDoFAcceleration"},
+                    {"accelerationSource", "acceleration"},
+                    {"solidificationMeltingSource", "solidificationMelting"},
+                    {"solidEquilibriumEnergySource", "solidThermalEquilibrium"},
+                    {"rotorDiskSource", "rotorDisk"},
+                    {"fixedTemperatureConstraint", "fixedTemperature"},
+                    {"fixedValueConstraint", "fixedValue"}};
+                const std::string type = [&] {
+                    const std::string t = o.getOrDefault<std::string>("type", "");
+                    const auto it = earlierNames.find(t);
+                    return it == earlierNames.end() ? t : it->second;
+                }();
                 const std::string& n = e->keyword();
                 if (type == "semiImplicitSource" && o.findDict("sources")) {
                     for (const Entry* fe : o.subDict("sources").entries()) {
@@ -1167,6 +1196,7 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         const std::string type = turbulent ? t.simulationType : std::string("laminar");
         std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
         const Dictionary* sub = d.findDict(type);
+        const Dictionary* own = sub;  // the model's own coefficients
         // OpenFOAM reads only the sub-dictionary of the momentum transport's
         // simulationType; the others stay unread.
         for (const char* other : {"laminar", "RAS", "LES"})
@@ -1177,10 +1207,16 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             // The model's coefficients: <model>Coeffs, and from OpenFOAM 14
             // first a <model> sub-dictionary; else the RAS/LES dictionary.
             const Dictionary* coeffs = nullptr;
-            if (foundationBannerVersion(fs::path(file).parent_path().parent_path().string()) >= 14 ||
-                foundationBannerVersion(fs::path(file).parent_path().parent_path().parent_path().string()) >= 14)
-                coeffs = sub->findDict(model);
+            const fs::path dir = fs::path(file).parent_path().parent_path();
+            const bool of14 = foundationBannerVersion(dir.string()) >= 14 ||
+                              foundationBannerVersion(dir.parent_path().string()) >= 14;
+            if (of14) coeffs = sub->findDict(model);
             if (!coeffs) coeffs = sub->findDict(model + "Coeffs");
+            own = coeffs ? coeffs : sub;
+            // OpenFOAM 13's nonUnityLewisEddyDiffusivity reads Prt in its base
+            // class, as unityLewisEddyDiffusivity.
+            if (!of14 && model == "nonUnityLewisEddyDiffusivity")
+                coeffs = sub->findDict("unityLewisEddyDiffusivityCoeffs");
             (coeffs ? coeffs : sub)->readIfPresent("Prt", prt);
         }
         const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity" ||
@@ -1195,8 +1231,8 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
         // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
         if (model == "nonUnityLewisEddyDiffusivity") {
-            if (!sub || !sub->found("Sct")) throw ParseError(file + ": " + type + "/Sct: keyword not found");
-            t.Sct = sub->get<double>("Sct");
+            if (!own || !own->found("Sct")) throw ParseError(file + ": " + type + "/Sct: keyword not found");
+            t.Sct = own->get<double>("Sct");
             if (!(t.Sct > 0)) throw ParseError(file + ": " + type + "/Sct must be positive");
         }
     }
@@ -1208,6 +1244,90 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         os << std::setprecision(17) << prt;
         t.coeffs.setText("Prt", os.str());
     }
+}
+
+// OpenFOAM 13 (not 14, nor the ESI versions) looks a model's coefficients up
+// under the C++ type of the class that is being constructed. A coefficient
+// read by a base class is therefore looked up under the base's name: Ck and Ce
+// of the eddy-viscosity LES models and every k-omega SST coefficient come from
+// LESCoeffs/RASCoeffs or else the LES/RAS dictionary itself, and the same
+// entry in <model>Coeffs has no effect. `coeffs`: the model's own dictionary,
+// corrected here; `sub`: the RAS or LES dictionary.
+const std::vector<const char*> sstCoefficients = {"alphaK1", "alphaK2", "alphaOmega1", "alphaOmega2", "gamma1",
+                                                  "gamma2",  "beta1",   "beta2",       "betaStar",    "a1",
+                                                  "b1",      "c1",      "F3"};
+const std::vector<const char*> desCoefficients = {"sigmaNut", "kappa", "Cb1", "Cb2",  "Cw2",
+                                                  "Cw3",      "Cv1",   "Cs",  "CDES", "ck"};
+
+// Replaces `keys` in the model's own `coeffs` by what `from` has for them.
+void takeBaseCoefficients(Dictionary& coeffs, const Dictionary& from, const std::vector<const char*>& keys,
+                          const std::string& file, const std::string& where, const std::string& why) {
+    for (const char* key : keys) {
+        const Entry* mine = coeffs.findEntry(key);
+        const Entry* theirs = from.findEntry(key);
+        const bool same = mine && theirs && mine->line() == theirs->line();  // the same entry
+        if (same) continue;
+        if (mine) {
+            notices().ignored(file, where + "/" + key, why);
+            coeffs.remove(key);
+        }
+        if (theirs) {
+            theirs->markUsed();
+            coeffs.set(key, theirs->stream());
+        }
+    }
+}
+
+void foundation13BaseCoefficients(Dictionary& coeffs, const Dictionary& sub, const std::string& family,
+                                  const std::string& model, const std::string& file) {
+    struct Base {
+        std::string type;  // the name in effect while the base class is built
+        std::vector<const char*> keys;
+    };
+    static const std::vector<const char*> kEps = {"Cmu", "C1", "C2", "C3", "sigmak", "sigmaEps"};
+    const auto is = [&](std::initializer_list<const char*> names) {
+        return std::find(names.begin(), names.end(), model) != names.end();
+    };
+    std::vector<Base> bases;
+    if (family == "LES" && is({"Smagorinsky", "dynamicKEqn", "dynamicLagrangian", "SmagorinskyZhang",
+                               "SpalartAllmarasDES", "SpalartAllmarasDDES", "SpalartAllmarasIDDES"}))
+        bases.push_back({"LES", {"Ck", "Ce"}});
+    if (is({"kEqn", "WALE"})) bases.push_back({"LES", {"Ce"}});  // these read their own Ck
+    if (is({"NicenoKEqn", "continuousGasKEqn"})) bases = {{"LES", {"Ce"}}, {"kEqn", {"Ck"}}};
+    if (is({"SpalartAllmarasDDES", "SpalartAllmarasIDDES"})) bases.push_back({"SpalartAllmarasDES", desCoefficients});
+    if (is({"kOmegaSST", "kOmegaSSTLM", "kOmegaSSTSAS", "kOmegaSSTSato", "kOmegaSSTDES"}))
+        bases.push_back({family, sstCoefficients});
+    if (is({"buoyantKEpsilon", "LaheyKEpsilon", "continuousGasKEpsilon"})) bases.push_back({"kEpsilon", kEps});
+    if (is({"LRR", "SSG", "DeardorffDiffStress"})) bases.push_back({family, {"couplingFactor"}});
+    for (const Base& b : bases) {
+        const Dictionary* own = sub.findDict(b.type + "Coeffs");
+        takeBaseCoefficients(
+            coeffs, own ? *own : sub, b.keys, file, family + "/" + model + "Coeffs",
+            "OpenFOAM 13 reads this coefficient from " + family + "/" + b.type + "Coeffs or " + family + " only");
+    }
+}
+
+// OpenFOAM 14 passes the model's type on to its base classes, except where the
+// base is another selectable model: its coefficients then come from that
+// model's dictionary (<base>, <base>Coeffs or the RAS/LES dictionary itself).
+void foundation14BaseCoefficients(Dictionary& coeffs, const Dictionary& sub, const std::string& family,
+                                  const std::string& model, const std::string& file) {
+    std::string base;
+    std::vector<const char*> keys;
+    if (model == "kOmegaSSTLM" || model == "kOmegaSSTSAS") {
+        base = "kOmegaSST";
+        keys = sstCoefficients;
+    } else if (model == "SpalartAllmarasDDES" || model == "SpalartAllmarasIDDES") {
+        base = "SpalartAllmarasDES";
+        keys = desCoefficients;
+        keys.insert(keys.end(), {"Ck", "Ce"});
+    } else {
+        return;
+    }
+    const Dictionary* own = sub.findDict(base);
+    if (!own) own = sub.findDict(base + "Coeffs");
+    takeBaseCoefficients(coeffs, own ? *own : sub, keys, file, family + "/" + model,
+                         "OpenFOAM 14 reads this coefficient from " + family + "/" + base + " or " + family + " only");
 }
 
 }  // namespace
@@ -1268,6 +1388,10 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
         t.coeffs = *c;
     else
         t.coeffs = sub;
+    if (foundationDialect() && foundationBannerVersion(caseDir) == 13)
+        foundation13BaseCoefficients(t.coeffs, sub, t.simulationType, t.model, t.file);
+    if (foundationDialect() && foundationBannerVersion(caseDir) >= 14)
+        foundation14BaseCoefficients(t.coeffs, sub, t.simulationType, t.model, t.file);
     // OpenFOAM v2606's fused incompressible models (libfusedTurbulenceModels):
     // kEpsilon and kOmegaSST with their loops fused. v2606 gives bit-identical
     // fields to the plain models (checked on pitzDaily_fused), so they run as

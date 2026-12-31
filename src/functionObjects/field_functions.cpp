@@ -3377,8 +3377,10 @@ void WriteObjects::write() {
                 dims.exponents[3] = -1;
             }
             // Under the requested name: a phase's thermo field can be found
-            // by its OpenFOAM name (h.liquid) while it carries another.
-            io::FieldData d = solvers::toFieldData(*f, dims);
+            // by its OpenFOAM name (h.liquid) while it carries another. A
+            // field read at the start keeps that file's conditions.
+            const bool read = host_.caseRef().hasField(o, host_.startTimeName());
+            io::FieldData d = read ? solvers::toFieldData(*f, readStartField(o)) : solvers::toFieldData(*f, dims);
             d.name = o;
             writeField(d);
         } else if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
@@ -3397,6 +3399,16 @@ void WriteObjects::write() {
                 d.internalUniform = v[c].x == v[0].x && v[c].y == v[0].y && v[c].z == v[0].z;
             for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
                 d.internal.insert(d.internal.end(), {double(v[c].x), double(v[c].y), double(v[c].z)});
+            writeField(d);
+        } else if (const fv::volVectorField* vf = o == "U" && host_.hasU()
+                                                       ? &host_.U()
+                                                       : host_.context().registry().vectorField(o)) {
+            // A vector field (U between write times, ...), under its name,
+            // with the conditions of its start-time file when there is one.
+            const bool read = host_.caseRef().hasField(o, host_.startTimeName());
+            io::FieldData d = read ? solvers::toFieldData(*vf, readStartField(o))
+                                   : solvers::toFieldData(*vf, dimensionsOf(o));
+            d.name = o;
             writeField(d);
         } else {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/objects/" + o,

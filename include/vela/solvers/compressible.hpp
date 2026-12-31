@@ -207,6 +207,10 @@ public:
     void addBuoyancyEnergySource(fv::fvScalarMatrix& E);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
     void solveContinuity();
+    // OpenFOAM 13/14 PIMPLE simpleRho (SIMPLErho) in a transient run: no
+    // continuity equation before the loop, and rho from the thermo (relaxed)
+    // after each pressure corrector.
+    bool foundationSimpleRho() const;
     // compressibleContinuityErrs.H: rho against thermo.rho().
     void compressibleContinuityErrors();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the
@@ -318,6 +322,9 @@ public:
     // Qdot alone (read if present, else zero): the heat release field that
     // every chtMultiRegionFoam fluid region has and writes.
     void setupQdot();
+    // The fvOptions/fvModels way to radiation (reactingFoam and the other
+    // reacting applications without a radiation model of their own).
+    void setupRadiationOption();
     bool hasSpecies() const { return inert_ >= 0; }
     // Species equations (YEqn.H); also computes the multivariate convection
     // weights, which the energy equation then uses when heMultivariate
@@ -361,6 +368,9 @@ public:
     // OpenFOAM 13's laminar/PaSR correct (chemistry settings of13).
     void correctReaction13();
     long long chemistryTimeIndex_ = -1;
+    // EDC, OpenFOAM 13/14: T and Y at the start of the time step.
+    Array<scalar> edcT0_;
+    std::vector<Array<scalar>> edcY0_;
     std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on; EDC also computes kappa with the chemistry off).
@@ -542,6 +552,9 @@ protected:
     io::FieldData QdotData_;
     bool QdotFromFile_ = false;
     TimeLevels<Vec3> U0_;
+    // The old velocity's processor values are not the neighbours' cells
+    // (OpenFOAM 13/14: a constraint changed the cells without an update).
+    bool U0Held_ = false;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's

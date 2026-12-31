@@ -200,7 +200,7 @@ struct ThermoProperties {
     // The temperature clamped to the valid range (janaf; others: as is).
     VELA_HD scalar limit(scalar T) const {
         if (capacity != janaf || (T >= Tlow && T <= Thigh)) return T;
-        return T < Tlow ? Tlow : Thigh;
+        return T < Tlow ? Tlow : T > Thigh ? Thigh : T;  // (NaN stays NaN)
     }
 
     // Polynomials in T: icoPolynomial rho, hPolynomial Cp and its integral
@@ -516,7 +516,7 @@ struct ThermoProperties {
 
     // Temperature from the energy, Newton iteration from T0 (OpenFOAM
     // species::thermo::T with tol 1e-4 and at most 100 iterations). Returns
-    // a negative value if the iteration does not converge.
+    // a negative value if the iteration does not converge or gives NaN.
     VELA_HD scalar THE(scalar he, scalar p, scalar T0) const {
         if (T0 < 0) return scalar(-1);
         scalar Test = T0, Tnew = T0;
@@ -527,6 +527,7 @@ struct ThermoProperties {
             Tnew = limit(Test - (HE(p, Test) - he) / Cpv(p, Test));
             if (iter++ > 100) return scalar(-1);
         } while ((Tnew - Test > 0 ? Tnew - Test : Test - Tnew) > Ttol);
+        if (!(Tnew - Tnew == 0)) return scalar(-1);
         return Tnew;
     }
 };
@@ -1018,6 +1019,10 @@ public:
     // Foundation thermo stores Cp_ and Cv_ there); empty outside the
     // Foundation dialect, where Cpv follows the current mass fractions.
     const Array<scalar>& storedCpv() const { return storedCpv_; }
+    // OpenFOAM 13: Cp/Cpv as correct() last left Cp_ and Cv_ (internal
+    // energy only).
+    Array<scalar> storedCpByCpvCells_, storedCpByCpvBoundary_;
+    void storeCpByCpv();
     // Multi-component Foundation mixtures (and any Foundation thermo with
     // setStoreCpKappa(true)): Cp and kappa (= Cp alpha) of the last
     // correct(), cells and boundary faces (empty otherwise).

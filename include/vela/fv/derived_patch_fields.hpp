@@ -554,10 +554,19 @@ class ExternalWallHeatFluxTemperaturePatchField : public MixedPatchField<scalar>
 public:
     ExternalWallHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // qrPrevious when qr is not none (written back for restarts).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
 
 private:
     int mode_ = 0;  // 0 power, 1 flux, 2 coefficient
+    // The radiative flux qr (a radiation model's field) relaxed against its
+    // value at the previous update: qr = r*qr + (1 - r)*qrPrevious.
+    std::string qrName_ = "none";
+    scalar qrRelaxation_ = 1;
+    Array<scalar> qrPrevious_;
     std::unique_ptr<Function1<scalar>> Q_, Ta_;
+    // OpenFOAM 13/14: q (and OpenFOAM 13's h) as Function1s of time.
+    std::unique_ptr<Function1<scalar>> qF1_, hF1_;
     Array<scalar> q_, h_;
     // OpenFOAM v2412: h is a PatchFunction1; a coded one is evaluated at
     // every update (it may look up the temperature itself).
@@ -565,6 +574,13 @@ private:
     std::string fieldName_;
     scalar area_ = 0, solidRes_ = 0;
     scalar emissivity_ = 0, relaxation_ = 1;
+    // A restart (refValue/refGradient/valueFraction written): OpenFOAM keeps
+    // the written face values until the first update, which then relaxes
+    // against the written coefficients. They wait here until that update.
+    bool pendingCoeffs_ = false;
+    // OpenFOAM 13/14 externalTemperature: Q, q and h combine.
+    bool foundation_ = false;
+    std::vector<scalar> pendRefValue_, pendRefGrad_, pendValueFraction_;
 };
 
 // partialSlip (vectors): value = valueFraction*refValue + (1 -

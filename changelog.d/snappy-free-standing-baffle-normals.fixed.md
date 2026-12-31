@@ -1,0 +1,1 @@
+- `snappyHexMesh` tests free-standing baffles for planarity with each surface's own normal. A searchableBox, searchableCylinder or other analytic surface used to get a sphere's normal there, so baffles next to it could be merged when OpenFOAM keeps them. This affected serial and parallel runs with zoned surfaces.

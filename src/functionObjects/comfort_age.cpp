@@ -183,7 +183,7 @@ void Age::execute() {
     const bool massFlux = host_.compressible();
     const fv::volScalarField* rho = nullptr;
     if (massFlux) rho = host_.findScalarField(rhoName_) ? host_.findScalarField(rhoName_) : host_.rho();
-    const double relax = fv::relaxFactor(c.fvSolution(), "equations", schemesField_, false);
+    const double relax = fv::relaxFactorAsNamed(c.fvSolution(), "equations", schemesField_);
     const fv::DivScheme ds = schemes.div("div(phi," + schemesField_ + ")");
     const fv::GradScheme gs =
         schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);

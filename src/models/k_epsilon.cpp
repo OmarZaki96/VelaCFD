@@ -105,7 +105,8 @@ EddyViscosity::EddyViscosity(const ModelContext& mc)
       nut_(readModelField(mc, "nut", nutData_)),
       nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated"),
       mc_(mc),
-      polyMesh_(mc.polyMesh) {}
+      polyMesh_(mc.polyMesh),
+      rebuiltOnChangedMesh_(io::caseOverlay() != nullptr) {}
 
 void EddyViscosity::updateNuEff() {
     const scalar nu = nu_;
@@ -382,6 +383,7 @@ void EddyViscosity::lazyWallOldTime(fv::volScalarField& psi) {
     // Only the first step of a run that did not read an old level (the
     // first storeOldTime then leaves one level).
     if (wallOldTimeDone_ || psi.nOldTimes() == 0) return;
+    if (rebuiltOnChangedMesh_ && std::getenv("VELA_REBUILT_WALL_OLD_TIME") == nullptr) return;
     wallOldTimeDone_ = true;
     if (psi.nOldTimes() != 1 || wall_.cellFraction.empty()) return;
     const label nc = psi.context().nCells();
@@ -453,7 +455,7 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
     }
 }
 
-Array<label> EddyViscosity::processorGhostSlots() const {
+Array<label> EddyViscosity::processorGhostSlots(Array<label>* owners) const {
     if (!parallel::active()) return Array<label>();
     if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return Array<label>();
     const FvMesh& fm = nut_.context().mesh();
@@ -471,6 +473,11 @@ Array<label> EddyViscosity::processorGhostSlots() const {
     label* o = slots.data();
     const fv::FvView v = nut_.context().view();
     parallel_for(slots.size(), VELA_LAMBDA(label j) { o[j] = v.m.neighbour[f[j]]; });
+    if (owners) {
+        *owners = Array<label>(slots.size());
+        label* w = owners->data();
+        parallel_for(slots.size(), VELA_LAMBDA(label j) { w[j] = v.m.owner[f[j]]; });
+    }
     return slots;
 }
 
@@ -515,6 +522,28 @@ void EddyViscosity::boundOversetV2412(fv::volScalarField& psi, scalar psiMin, co
             const scalar p = pi[c];
             pi[c] = maxS(p <= 0 ? maxS(p, ap[c]) : p, psiMin);
         });
+}
+
+void EddyViscosity::boundProcessorValues(fv::volScalarField& psi, scalar psiMin) {
+    // Decomposed runs: OpenFOAM clips the processor patches' values as any
+    // patch's and evaluates them again only in v2412, so until the field's
+    // next evaluation the other processors' bounded cells are seen at
+    // max(value before bounding, psiMin). OpenFOAM 13 and 14 raise a
+    // non-positive value to the face's own (bounded) cell first.
+    if (io::v2412Dialect()) return;
+    Array<label> own;
+    const Array<label> slots = processorGhostSlots(&own);
+    if (!parallel::active()) return;
+    const bool foundation = io::foundationDialect();
+    scalar* pi = psi.internal().data();
+    const label* s = slots.data();
+    const label* w = own.data();
+    parallel_for(
+        slots.size(), VELA_LAMBDA(label j) {
+            const scalar x = pi[s[j]];
+            pi[s[j]] = maxS(foundation && x <= 0 ? maxS(x, pi[w[j]]) : x, psiMin);
+        });
+    if (slots.size() > 0) psi.holdProcessorGhostsAsComputed();
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
@@ -588,6 +617,7 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             // max(max(psi_b, psi_cell pos0(-psi_b)), psiMin), with the cell
             // values already clipped.
             parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+            boundProcessorValues(psi, psiMin);
             const label* fc = v.m.owner + v.m.nInternalFaces;
             parallel_for(
                 nb, VELA_LAMBDA(label b) {
@@ -598,6 +628,7 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             return;
         }
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+        boundProcessorValues(psi, psiMin);
     }
     if (io::foundationDialect()) {
         // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.
@@ -1644,7 +1675,7 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         // (topOSource adds its porosity term to yWall).
         const bool opts = io::v2412Dialect();
         if (opts) mc.services.addSources(eqn);
-        const double alpha = fv::relaxFactor(fvSol, "equations", "yWall", false);
+        const double alpha = fv::relaxFactorAsNamed(fvSol, "equations", "yWall");
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
         if (opts) mc.services.constrain(eqn);
         const auto perf = eqn.solve(mc.services.linearSolver("yWall"));
@@ -2525,7 +2556,9 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);
-    bound(epsilon_, epsilonMin_);
+    // OpenFOAM 13/14 have no epsilonMin (whose bound() replaces a value below
+    // it by a local average): boundEpsilon, which validate() does.
+    if (!foundation_) bound(epsilon_, epsilonMin_);
 }
 
 void KEpsilon::validate() { correctNut(); }
@@ -2549,7 +2582,7 @@ void KEpsilon::storeOldTimes() {
     // the written ddt0 of a fixed cell sees it). Models with their own
     // correct() keep the old level at the start of the step.
     if (foundation_ && type() == "kEpsilon" && epsilon_.nOldTimes() == 0 && !epsilon_.hasRestartOldTime() &&
-        !epsWallPatches_.empty())
+        !epsWallPatches_.empty() && (!rebuiltOnChangedMesh_ || std::getenv("VELA_REBUILT_WALL_OLD_TIME") != nullptr))
         lazyOld_ = true;
     else
         epsilon_.storeOldTime();
@@ -2641,7 +2674,7 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
     // are the new ones.
     if (!io::v2412Dialect() && !epsWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
-        if (slots.size() > 0) epsilon_.freezeGhosts(slots);
+        if (slots.size() > 0 && !epsilon_.ghostsFrozen()) epsilon_.freezeGhosts(slots);
     }
     if (foundation_) {
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);

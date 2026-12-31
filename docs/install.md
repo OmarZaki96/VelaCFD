@@ -36,6 +36,13 @@ are written and checked against OpenFOAM, and go into 0.12.1.
   ignored (pitzDaily k 98% off).
 - `writeObjects` skips vector fields such as U, with a wrong "not a field"
   notice.
+- In decomposed runs, the expression functions `sum`, `average`, `min`,
+  `max`, `weightAverage`, `weightSum` and remote variables (`name{patch}`)
+  in expression conditions, PatchFunction1 expressions, `exprField` and
+  expression fvOptions use only each processor's own faces (NaN when a
+  processor has none). `pos()`, `area()` and the area weights also read the
+  wrong faces with processor or cyclic patches, even serially with cyclics
+  (14% off). Workaround: run serially without cyclics.
 
 **Restarts** (a run continued from a written time differs from an
 uninterrupted one; workaround: don't restart, or restart from time 0)
@@ -59,6 +66,14 @@ uninterrupted one; workaround: don't restart, or restart from time 0)
 - interFoam family on a moving mesh with `correctPhi no` and moving walls
   (about 6% in U); multiphaseInterFoam/interIsoFoam and scalarTransport with
   Crank-Nicolson; contact angles with `limit alpha`.
+- v1912/v2412/v2606 reactingParcelFoam (and probably coalChemistryFoam)
+  restarted with `backward`: rho_0 is read and the species' `_0` files are
+  ignored (U up to 50% off in the first step).
+- rhoPimpleFoam/buoyantPimpleFoam with `backward`, restarted from a run of
+  one time step: dp/dt starts at zero (6% in a buoyant room).
+- v1912 restarts: scalarTransport with `backward` (s 5.6%),
+  solidEquilibriumDisplacementFoam (up to 3x), and interfaceTracking free
+  surfaces (9e-3; a `backward` restart without U_0 crashes).
 - Decomposed restarts with `meanVelocityForce` or
   `directionalPressureGradient` restart the gradient from its initial value.
   Decomposed OpenFOAM 13 MRF restarts stop. Workaround: restart serially.
@@ -127,13 +142,25 @@ uninterrupted one; workaround: don't restart, or restart from time 0)
   that hits two surfaces of different levels can refine one or two cells
   more than OpenFOAM does (v1912 and v2412, serial and parallel).
 
+- snappyHexMesh merges free-standing zone baffles next to analytic surfaces
+  (searchableBox, cylinder, ...) that OpenFOAM keeps.
+
 **Mesh changes (OpenFOAM 13/14)**
 
+- OpenFOAM 13 shockFluid with the meshToMesh topology changer, decomposed,
+  departs near processor boundaries after a swap (p 2.3 Pa, U 6e-3).
+  Workaround: run it serially. (No fix yet.)
+- Compressible `fluid` cases with the meshToMesh topology changer and
+  `correctPhi no` are off after a mesh swap (0.75 K in a small test).
+  Workaround: `correctPhi yes`.
 - The refiner next to non-conformal couples on a non-moving mesh (U about 2%,
   and wall-function epsilon up to 55%); the refiner with `correctPhi no`
   (workaround: `correctPhi yes`).
 
 **Refused although OpenFOAM runs them**
+
+- OpenFOAM 13/14 spray clouds can't restart from OpenFOAM's own output
+  ("lagrangian/cloud/user not found"); VelaCFD's own output restarts.
 
 - Decomposed OpenFOAM 13/14 radiation cases where a processor has no face of
   some wall or opening stop with "a non-uniform emissivity". Workaround: run
@@ -148,6 +175,10 @@ uninterrupted one; workaround: don't restart, or restart from time 0)
   v2412 cases.
 
 **Smaller**
+
+- fvDOM and P1 radiation write their ray and G conditions without
+  refValue/valueFraction, and v1912 `wallHeatFlux` is zero on inlets and
+  outlets (wall values and the .dat file are right).
 
 - `codedFixedValue`/`codedMixed` code that depends on time is up to 0.5% off
   from the second step (all versions); v2412's decomposePar of a coded case

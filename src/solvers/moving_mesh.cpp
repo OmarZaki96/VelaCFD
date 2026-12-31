@@ -18,6 +18,7 @@
 //  - movingWallVelocity walls move with the mesh;
 //  - the turbulence models' near-wall distances follow the mesh.
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -405,6 +406,41 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
     return meshPhiCN_;
 }
 
+void IncompressibleSolver::restartFixedValueFluxes() {
+    // OpenFOAM's initial CorrectPhi on a restart of a moving mesh (meshPhi
+    // read, so mesh.changing()) starts with correctUphiBCs: each patch that
+    // fixes U is evaluated (a movingWallVelocity wall, with the old points
+    // the current ones, takes the normal mesh-flux velocity) and its flux
+    // set to U & Sf. Without correctPhi that flux is the one the first
+    // alpha solve sees.
+    if (!meshMoving() || !case_.hasField("meshPhi", startTimeName_)) return;
+    if (std::getenv("VELA_RESTART_WALL_FLUX") != nullptr) return;
+    const fv::surfaceScalarField mp = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
+    const std::vector<scalar> mph = mp.values().toHost();
+    const std::vector<Vec3> Ub = U_->boundary().toHost();
+    std::vector<scalar> ph = phi_->values().toHost();
+    bool any = false;
+    for (label i = 0; i < U_->nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U_->patchField(i);
+        if (pf.isEmpty() || pf.coupled() || !pf.fixesValue() || pf.size() == 0) continue;
+        any = true;
+        const label s0 = pf.start(), n = pf.size(), b0 = pf.boundaryStart();
+        const std::vector<Vec3> Sf = mesh_->faceAreasAt(s0, n);
+        const bool moving = movingWallVelocity(pf);
+        for (label k = 0; k < n; ++k) {
+            const Vec3& S = Sf[static_cast<std::size_t>(k)];
+            const std::size_t f = static_cast<std::size_t>(s0 + k);
+            if (moving) {
+                const scalar magSf = mag(S);
+                ph[f] = mph[f] * magSf / (magSf + kVSmallMotion);
+            } else {
+                ph[f] = dot(Ub[static_cast<std::size_t>(b0 + k)], S);
+            }
+        }
+    }
+    if (any) phi_->values().assign(ph);
+}
+
 void IncompressibleSolver::restartMovingWalls() {
     // A restart of a moving mesh (meshPhi read, so the mesh is moving and
     // changing from the start): interFoam's initial CorrectPhi evaluates
@@ -747,10 +783,30 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // Decomposed non-conformal couples: the whole mesh takes every
         // processor's moved points and is stitched again.
         if (nccDecomposed_) parallel::updateDecomposedNccPoints(*nccDecomposed_, *movedMesh_);
+        // The processor ghosts' faces, in slot order: a new stitch that
+        // changes them (couples across processors) renumbers the slots that
+        // fields hold values in; one that keeps them (couples inside each
+        // processor, mapped walls) does not, and the held values stay.
+        const auto processorSlotFaces = [&](label offset) {
+            std::vector<label> f{offset, mesh_->nGhosts()};
+            const std::vector<label>& pf = mesh_->polyFaces();
+            const label first = mesh_->nPolyInternalFaces();
+            for (label g = offset; g < mesh_->nGhosts(); ++g)
+                f.push_back(first + g < static_cast<label>(pf.size()) ? pf[first + g] : -1);
+            return f;
+        };
+        const std::vector<label> slotsBefore = processorSlotFaces(ctx_->processorGhostStart());
         const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
         stitchMeshPhi = nonConformalStitchLayout(*mesh_);
-        if (!stitchMeshPhi.empty()) remapStitchedFields(stitchBefore, stitchMeshPhi, dt);
+        if (!stitchMeshPhi.empty()) {
+            static const bool always = [] {
+                const char* e = std::getenv("VELA_STITCH_RENUMBERS_ALWAYS");
+                return e && std::string(e) == "1";
+            }();
+            if (always || processorSlotFaces(haloOffset) != slotsBefore) ctx_->ghostsRenumbered();
+            remapStitchedFields(stitchBefore, stitchMeshPhi, dt);
+        }
         ctx_->meshMoved(amiHalo);
     } else {
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
@@ -1040,7 +1096,7 @@ void IncompressibleSolver::correctPhiAfterMotion() {
     }
     const fv::surfaceScalarField rAUf =
         motionRAU_ ? fv::fvc::interpolate(*motionRAU_) : fv::surfaceScalarField(ctx, "rAUf", scalar(1));
-    const std::string lapName = "laplacian(rAUf,pcorr)";
+    const std::string lapName = io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)";
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
     const label nNonOrth =

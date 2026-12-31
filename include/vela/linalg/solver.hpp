@@ -166,7 +166,15 @@ struct SolverPerformance {
     // OpenFOAM-style log line; numbers printed with `precision` significant
     // digits (OpenFOAM uses the controlDict writePrecision).
     std::string str(int precision = 6) const;
+    // Throws when a residual is NaN or infinite: OpenFOAM traps floating
+    // point exceptions (trapFpe) and stops there. FOAM_SIGFPE=false, which
+    // turns OpenFOAM's trap off, turns this off.
+    void requireFinite() const;
 };
+
+// Whether a NaN, an infinity or a division by zero stops the run, as
+// OpenFOAM's trapFpe does by default: true unless FOAM_SIGFPE is false.
+bool trapsFloatingPoint();
 
 class Preconditioner {
 public:

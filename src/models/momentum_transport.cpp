@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/models/momentum_transport.hpp"
 
-#include <memory>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -223,8 +223,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     }
 
     const fv::GradScheme lapGrad = schemes_.grad("grad(" + U.name() + ")");
-    fv::fvVectorMatrix M =
-        -fv::fvm::laplacian(nuEff, U, schemes_.laplacian("laplacian(nuEff," + U.name() + ")"), lapGrad);
+    fv::fvVectorMatrix M = -fv::fvm::laplacian(nuEff, U, schemes_.viscousLaplacian("nuEff", U.name()), lapGrad);
     // - fvc::div(tau): moves div(tau) to the right-hand side.
     M.addSource(divTau.internal(), 1);
     return M;

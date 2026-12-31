@@ -291,6 +291,7 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             }
             ctx_->setOverset(nullptr);
         }
+        restartFixedValueFluxes();
         correctPhiInitial();
         if (overset_) ctx_->setOverset(overset_);
     }
@@ -312,7 +313,9 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true)) {
+        // OpenFOAM 13/14 keep rAU with a topology changer whatever correctPhi
+        // says (correctPhi || mesh.topoChanging()).
+        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true) || foundationTopoChanging()) {
             if (case_.hasField("rAU", startTimeName_)) {
                 // A restart, or a solver rebuilt on a refined mesh.
                 motionRAU_ = std::make_unique<fv::volScalarField>(
@@ -736,7 +739,8 @@ const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& n
 
 void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
     const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-    if (pd && !pd->getOrDefault<bool>("correctPhi", true)) data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
+    if (pd && !pd->getOrDefault<bool>("correctPhi", true) && !foundationTopoChanging())
+        data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
 }
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
@@ -1899,7 +1903,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             }
             auto divTau = split ? fv::fvc::div(*rhoNu_, tau) : fv::fvc::div(tau);
             fv::fvVectorMatrix L =
-                -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
+                -fv::fvm::laplacian(*rhoNu_, U, schemes_.viscousLaplacian("(rho*nuEff)", U.name()), gs);
             L.addSource(divTau.internal(), 1);
             *M += L;
         }
@@ -1934,7 +1938,8 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
         case_.fvSolution().findDict(algorithm_)
             ? case_.fvSolution().findDict(algorithm_)->getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
-    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf,pcorr)");
+    const fv::LaplacianScheme lapS =
+        schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
     for (label n = 0; n <= nNonOrth; ++n) {
         const bool final = n == nNonOrth;
@@ -2212,7 +2217,9 @@ void InterSolver::step() {
         d->findEntry("correctPhi");
         d->findEntry("moveMeshOuterCorrectors");
     }
-    const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
+    // OpenFOAM 13/14's motionCorrector: correctPhi || mesh.topoChanged().
+    const bool correctPhi =
+        meshDynamic() && (d->getOrDefault<bool>("correctPhi", true) || (io::foundationDialect() && topoChanged_));
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
     const bool topoOuter =
@@ -2384,7 +2391,7 @@ int InterSolver::run() {
             if (refineMesh()) return 0;  // rebuilt on the new mesh
         }
         if (changeLayerTopology()) return 0;  // rebuilt on the new mesh
-        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
+        mem::orderFreeBlocks();               // same block addresses every step (automatic graphs)
         profileMark("other (logging, time control)");
         step();
         ++nIterations_;

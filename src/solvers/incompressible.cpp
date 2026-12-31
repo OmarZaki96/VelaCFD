@@ -552,6 +552,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
+    bool freshDecomposedNcc = false;  // the whole-mesh stitch read here, at constant/polyMesh's points
     {
         struct StitchScope {
             explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
@@ -587,6 +588,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                 carried->carried = false;
                 nccDecomposed_ = carried;
             } else {
+                freshDecomposedNcc = true;
                 const auto [gdir, ldir] = meshToMeshMeshDirs();
                 const std::string region = case_.region().empty() ? "" : "/" + case_.region();
                 nccDecomposed_ = parallel::makeDecomposedNcc(
@@ -618,6 +620,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
+    // A decomposed restart of moving couples: the whole-mesh stitch was read
+    // at constant/polyMesh's points, before the start time's (OpenFOAM
+    // stitches the couples at the points it starts from).
+    if (nccDecomposed_ && freshDecomposedNcc && movedMesh_ && time_->value() != 0 && !io::caseOverlay() &&
+        std::getenv("VELA_NCC_RESTART_POINTS") == nullptr) {
+        parallel::updateDecomposedNccPoints(*nccDecomposed_, *movedMesh_);
+        if (nccDecomposed_->mapped) nccDecomposed_->previousPoints = nccDecomposed_->global.points;
+    }
     if (setup_.refiningMesh && (!motion_ || motion_->refiner() || motion_->refining())) createRefinement();
     if (motion_ && motion_->meshToMesh()) createMeshToMesh();
     if (!acmiScales_.empty() && meshDynamic())
@@ -713,6 +723,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         log_ << "Reading field " << UName << "\n\n";
         Udata_ = case_.readField(UName, t0.name);
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
+        // OpenFOAM 13/14's meanVelocityForce changes the cells after U's last
+        // evaluation; the values written are the ones the next step starts from.
+        // (Not on moving and refining meshes: the first mesh change comes
+        // before U is used, and a solver rebuilt after a refinement reads
+        // mapped values here, not written ones.)
+        if (io::foundationDialect() && !meshDynamic()) holdReadProcessorValues(*U_, Udata_);
         readActiveBaffles();
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
@@ -1940,8 +1956,10 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // restart without U_0/phi_0 (Uf_0) the old-old levels are the old ones.
         // OpenFOAM 13: backward once U's first ddt of the step has run (the
         // momentum equation; see VolField::markBackwardDdt).
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
-                              (time_->timeIndex() >= 2 || (io::foundationDialect() && U.backwardDdtSeen()));
+        const bool backward =
+            ddtU.kind == fv::DdtScheme::Kind::backward &&
+            (io::foundationDialect() ? U.backwardDdtSeen() || (time_->timeIndex() >= 2 && U.nOldTimes() >= 2)
+                                     : time_->timeIndex() >= 2);
         if (ddtU.kind == fv::DdtScheme::Kind::backward) U.markBackwardDdt();
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
@@ -2221,7 +2239,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             rAtUField->correctBoundaryConditions();
         }
         rAtU = rAtUField.get();
-        lapName = "laplacian((1|((1|(1|A(" + U.name() + ")))-H(1)))," + pName + ")";
+        const std::string rA = "(1|A(" + U.name() + "))", d = "((1|" + rA + ")-H(1))";
+        lapName = "laplacian((1|" + (io::foundationDialect() && !o.porous ? "max(" + d + ",(0.1|" + rA + "))" : d) +
+                  ")," + pName + ")";
 
         const auto snGradp = fv::fvc::snGrad(p, schemes_.snGrad("snGrad(" + pName + ")"), gradP);
         const scalar* sg = snGradp.values().data();
@@ -2382,7 +2402,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 
     // Explicit pressure relaxation for the momentum corrector.
     {
-        const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.transient && o.finalOuter);
+        const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, relaxFinal(o));
         if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == p.internal().size()) {
             // OpenFOAM's field relaxation blends the boundary values too
             // rather than re-evaluating them: a mixed pressure whose
