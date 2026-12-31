@@ -2,10 +2,11 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of the MRF pressure-work term in v2412/v2606
-# rhoSimpleFoam, rhoPimpleFoam, sonicFoam and the reactingFoam family:
-# EEqn += fvc::div(MRF.phi(), p), scheme div(phiMRF,p) (v1912 and OpenFOAM
-# 13/14 have no such term). A user's own case: steady compressible 2-D duct
+# Validation gate of the MRF pressure-work term in v2406 and later
+# rhoSimpleFoam, rhoPimpleFoam, sonicFoam and reactingFoam (with
+# rhoReactingFoam and rhoReactingBuoyantFoam):
+# EEqn += fvc::div(MRF.phi(), p), scheme div(phiMRF,p) (v1912-v2312, OpenFOAM
+# 13/14, fireFoam and the parcel solvers have no such term). A user's own case: steady compressible 2-D duct
 # with heated walls, an MRF rotor zone, a DarcyForchheimer filter and
 # kOmegaSST (data/mrfPressureWork2412/case.tar.gz, 20 SIMPLE iterations,
 # tight PCG pressure). VelaCFD used to leave the term out: T up to 100 K
@@ -16,6 +17,14 @@
 # Second check: without a div(phiMRF,p) entry the run must stop, as
 # OpenFOAM v2412 does.
 # Must-fail control: omega 60 -> 60.5 rad/s must FAIL the comparison.
+# Third check: the same duct as a v2312 user (banner v2312, div(phiMRF,p)
+# entry kept): no term, against OpenFOAM v2212's run (reference2212; v2306
+# and v2312 binaries are not packaged, and their EEqn is v2212's) to 1e-6.
+# VelaCFD used to add the term from v2306 on: T 98 K off after 20 iterations.
+# Fourth check: a user's reactingParcelFoam sector with an MRF zone and no
+# div(phiMRF,p) entry (data/mrfPressureWork2412/parcel) must run and match
+# OpenFOAM v2412 (gas U, T and the parcels at 0.15 s). VelaCFD used to stop
+# there on the missing entry, or add the term when the entry was there.
 #
 # Usage: tests/solvers/mrf_pressure_work2412_validation.sh <build-dir> [work-dir]
 set -euo pipefail
@@ -70,6 +79,54 @@ elif grep -q "div(phiMRF,p)" "$WORK/noscheme/log.run"; then
     echo "   stopped: $(grep -m1 "div(phiMRF,p)" "$WORK/noscheme/log.run")"
 else
     tail -n 3 "$WORK/noscheme/log.run"; FAILED="$FAILED noscheme-message"
+fi
+
+echo "== v2312 case: no pressure-work term"
+unpack "$WORK/v2312"
+grep -rl "Version:  v2412" "$WORK/v2312" | xargs sed -i 's/Version:  v2412/Version:  v2312/'
+grep -q "Version:  v2312" "$WORK/v2312/constant/MRFProperties" || FAILED="$FAILED v2312-setup"
+ref22="$WORK/reference2212/20"
+rm -rf "$WORK/reference2212"; mkdir -p "$ref22"
+for f in U p T; do gunzip -c "$DATA/reference2212/$f.gz" > "$ref22/$f"; done
+if pre "$WORK/v2312" && (cd "$WORK/v2312" && "$BUILD/vela" > log.run 2>&1); then
+    python3 "$FIELDS" "$WORK/v2312/20" "$ref22" 1e-6 U p T || FAILED="$FAILED v2312"
+else
+    tail -n 5 "$WORK/v2312"/log.*; FAILED="$FAILED v2312-run"
+fi
+
+echo "== reactingParcelFoam with MRF: no pressure-work term, no entry needed"
+rm -rf "$WORK/parcel"; mkdir -p "$WORK/parcel"; tar -xzf "$DATA/parcel/case.tar.gz" -C "$WORK/parcel"
+pc="$WORK/parcel/case"
+if ! grep -q "div(phiMRF" "$pc/system/fvSchemes" &&
+    (cd "$pc" && "$BUILD/vela" blockMesh > log.bm 2>&1 && "$BUILD/vela" > log.run 2>&1); then
+    pref="$WORK/parcelRef/0.15"; rm -rf "$WORK/parcelRef"; mkdir -p "$pref/cloud"
+    for f in U T; do gunzip -c "$DATA/parcel/reference/$f.gz" > "$pref/$f"; done
+    for f in positions U d; do gunzip -c "$DATA/parcel/reference/cloud/$f.gz" > "$pref/cloud/$f"; done
+    python3 "$FIELDS" "$pc/0.15" "$pref" 1e-9 U T || FAILED="$FAILED parcel-fields"
+    python3 - "$pc/0.15/lagrangian/reactingCloud1" "$pref/cloud" << 'PY' || FAILED="$FAILED parcel-cloud"
+import re, sys
+def items(path):
+    s = open(path).read()
+    s = s[s.index('FoamFile'):]
+    s = s[s.index('}') + 1:]
+    return [list(map(float, m.group(1).split())) for m in re.finditer(r'\(([^()]*)\)', s)]
+def scalars(path):
+    s = open(path).read()
+    s = s[s.index('FoamFile'):]
+    s = s[s.index('}') + 1:]
+    body = s[s.index('(') + 1:s.rindex(')')]
+    return [[float(x)] for x in body.split()]
+worst = 0.0
+for f, rd, tol in (("positions", items, 1e-10), ("U", items, 1e-9), ("d", scalars, 1e-12)):
+    a, b = rd(sys.argv[1] + "/" + f), rd(sys.argv[2] + "/" + f)
+    if len(a) != len(b):
+        print("   cloud %s: %d vs %d parcels" % (f, len(a), len(b))); sys.exit(1)
+    d = max((abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q)), default=0.0)
+    print("   cloud %s: %d parcels, max |diff| %.3e" % (f, len(a), d))
+    if d > tol: sys.exit(1)
+PY
+else
+    tail -n 5 "$pc"/log.*; FAILED="$FAILED parcel-run"
 fi
 
 echo "== must-fail control: omega 60 -> 60.5"

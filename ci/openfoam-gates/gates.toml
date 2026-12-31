@@ -4247,7 +4247,7 @@ estimate = 1
 
 [[gate]]
 name = "mrfPressureWork2412"
-title = "v2412 rhoSimpleFoam with an MRF zone: the energy equation's fvc::div(MRF.phi(), p) term, serial and on 2 processes, against OpenFOAM v2412; a missing div(phiMRF,p) stops"
+title = "MRF pressure-work term fvc::div(MRF.phi(), p): v2412 rhoSimpleFoam serial and on 2 processes against OpenFOAM v2412, a missing div(phiMRF,p) stops; no term in a v2312 case (against OpenFOAM v2212) nor in reactingParcelFoam (against OpenFOAM v2412)"
 shard = "compressible-2"
 script = "tests/solvers/mrf_pressure_work2412_validation.sh"
 estimate = 1

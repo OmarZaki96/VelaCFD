@@ -11,6 +11,7 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/fire.hpp"
+#include "vela/solvers/reacting_parcel.hpp"
 
 #include <typeinfo>
 
@@ -2088,12 +2089,17 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     addEnergySource(E);
     if (radiation_) radiation_->addSh(E);  // == radiation->Sh(thermo, he)
     fvOptions_->addSup(E);                 // == fvOptions(rho, he)
-    // v2412/v2606 rhoSimpleFoam, rhoPimpleFoam, sonicFoam and the reactingFoam
-    // family with MRF zones: EEqn += fvc::div(MRF.phi(), p), the pressure
-    // work of the frame flux (v1912 and OpenFOAM 13/14 have no such term).
-    if (!mrf_->empty() && io::v2412Dialect() && !io::foundationDialect() &&
+    // rhoSimpleFoam, rhoPimpleFoam, sonicFoam and reactingFoam (with
+    // rhoReactingFoam and rhoReactingBuoyantFoam, which share its EEqn) with
+    // MRF zones: EEqn += fvc::div(MRF.phi(), p), the pressure work of the
+    // frame flux. ESI added it in v2406; v1912-v2312, OpenFOAM 13/14 and the
+    // fireFoam and parcel solvers (their own EEqn) have no such term.
+    const bool reactingFoamEEqn = dynamic_cast<const ReactingSolver*>(this) &&
+                                  !dynamic_cast<const FireSolver*>(this) &&
+                                  !dynamic_cast<const ReactingParcelSolver*>(this);
+    if (!mrf_->empty() && io::esiSince(2406) &&
         (dynamic_cast<const RhoSimpleSolver*>(this) || dynamic_cast<const RhoPimpleSolver*>(this) ||
-         dynamic_cast<const SonicSolver*>(this) || dynamic_cast<const ReactingSolver*>(this))) {
+         dynamic_cast<const SonicSolver*>(this) || reactingFoamEEqn)) {
         fv::surfaceScalarField phiMRF(ctx, "phiMRF", scalar(0));
         mrf_->makeAbsolute(phiMRF);
         const fv::volScalarField divp = explicitConvection(phiMRF, *pt_, "div(phiMRF,p)");
