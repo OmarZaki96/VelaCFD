@@ -172,7 +172,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     // controlDict's OptimisationSwitches turn it off)
     // takes all wall patches as one: a face's neighbours may lie on another
     // wall patch. v1912 looks within each patch.
-    const bool combined = io::v2412Dialect() && io::useCombinedWallPatch();
+    const bool combined = io::esiSince(2412) && io::useCombinedWallPatch();
     std::vector<std::vector<const Patch*>> groups;
     for (const Patch& patch : mesh.patches) {
         if (!isWallPatchType(patch.type) || patch.size == 0) continue;
@@ -368,7 +368,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // corrects no cell and takes no value across the AMI (patchWave,
     // cellDistFuncs, FaceCellWave::handleAMICyclicPatches). v1912 has no
     // such test.
-    const std::vector<scalar> areaFraction = io::v2412Dialect() ? acmiAreaFractions(mesh) : std::vector<scalar>{};
+    const std::vector<scalar> areaFraction = io::esiSince(2406) ? acmiAreaFractions(mesh) : std::vector<scalar>{};
     const auto moreCyclic = [&](label f) {
         if (areaFraction.empty() || f < nIn) return false;
         const scalar a = areaFraction[static_cast<std::size_t>(f - nIn)];
@@ -712,7 +712,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
     std::vector<std::vector<label>> groups;
-    const bool combinedWalls = io::v2412Dialect() && io::useCombinedWallPatch();
+    const bool combinedWalls = io::esiSince(2412) && io::useCombinedWallPatch();
     if (combinedWalls) {
         groups.emplace_back();
         for (label pi : wallPatches) {

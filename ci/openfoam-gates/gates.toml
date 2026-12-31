@@ -4220,7 +4220,7 @@ estimate = 1
 
 [[gate]]
 name = "esiReleaseRules"
-title = "Cases from ESI releases v2006-v2406 get each v2412 rule from the release that introduced it (v2212 angledDuct: blockMesh transform, hConst Tref; scalarTransport write v2206, tolerance v2412)"
+title = "Cases from ESI releases v2006-v2406 get each v2412 rule from the release that introduced it (v2212 angledDuct: blockMesh transform, hConst Tref; scalarTransport write v2206, tolerance v2412; v2212 sphereTransport: finite-area point normals)"
 shard = "heat-b"
 script = "tests/io/esi_release_rules_validation.sh"
 estimate = 1

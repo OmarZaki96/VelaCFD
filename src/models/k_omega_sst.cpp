@@ -111,7 +111,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& ot = omegaData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
-        if (ot == "omegaWallFunction" || (ot == "atmOmegaWallFunction" && io::v2412Dialect())) {
+        if (ot == "omegaWallFunction" || (ot == "atmOmegaWallFunction" && io::esiSince(2006))) {
             omegaWall[i] = true;
             omegaWallPatches_.push_back(static_cast<label>(i));
             const io::Dictionary& d = omegaData_.patches[i].dict;
@@ -121,7 +121,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
             // v1912 blends by default; OpenFOAM 13 switches by yPlusLam.
             scalar bl = d.getOrDefault<bool>("blended", !foundation_) ? scalar(1) : scalar(0);
             scalar n = 2;
-            if (io::v2412Dialect()) {
+            if (io::esiSince(2206)) {
                 // v2412 wallFunctionBlenders: `blending` (default binomial)
                 // with exponent n (default 2) for binomial.
                 const std::string bt = d.getOrDefault<std::string>("blending", "binomial");
@@ -1213,7 +1213,7 @@ std::vector<io::FieldData> KOmegaSST::writeData() const {
     io::FieldData omega = solvers::toFieldData(omega_, omegaData_);
     // v2412 omegaWallFunction writes its blender (default binomial, n 2,
     // which is v1912's sqrt(omegaVis^2 + omegaLog^2)) before the value.
-    if (io::v2412Dialect())
+    if (io::esiSince(2206))
         for (io::PatchFieldData& pd : omega.patches)
             if (pd.type == "omegaWallFunction" && !pd.dict.findEntry("blending", false, false)) {
                 pd.dict.setText("blending", "binomial");

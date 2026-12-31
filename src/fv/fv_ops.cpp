@@ -2380,7 +2380,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
             if (io::foundationDialect()) {  // OpenFOAM 13/14
                 lf.a = 1 / rt2 - 2 / rt3;
                 lf.b = -(scalar(3) / scalar(2)) * lf.a * rt - (scalar(1) / scalar(2)) / rt;
-            } else if (io::v2412Dialect()) {  // v2412 on (the same curve, other round-off)
+            } else if (io::esiSince(2106)) {  // ESI since v2106 (the same curve, other round-off)
                 lf.a = (rt - 2) / rt3;
                 lf.b = -(3 * lf.a * rt2 + 1) / (2 * rt);
             } else {  // v1912: a curve that does not reach 1 at rt
@@ -3148,7 +3148,7 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     if (cn_.index != timeIndex_) {
         ++cn_.steps;
         cn_.index = timeIndex_;
-    } else if (cn_.evaluatedOnce && io::v2412Dialect()) {
+    } else if (cn_.evaluatedOnce && io::esiSince(2012)) {
         return cn_;
     }
     cn_.evaluatedOnce = true;
@@ -3182,10 +3182,10 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         cn_.offCentre = 0;
         return cn_;
     }
-    // OpenFOAM 13 and v2412 advance ddt0 once per time step, at its first
+    // OpenFOAM 13 and ESI since v2012 advance ddt0 once per time step, at its first
     // use (v2412's evaluate() stamps it with the time index; v1912's does
     // not).
-    const bool once = io::foundationDialect() || io::v2412Dialect();
+    const bool once = io::foundationDialect() || io::esiSince(2012);
     if (once && cn_.evaluated == timeIndex_) return cn_;
     cn_.evaluated = timeIndex_;
     const scalar rDt0 = scalar(1) / dt0;
