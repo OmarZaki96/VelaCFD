@@ -218,6 +218,13 @@ uninterrupted one)
   velocity, because the step before the first one is taken as the adjusted
   step instead of the controlDict's `deltaT`. Euler and fixed time steps are
   not affected.
+- Decomposed kOmegaSST runs with a `Gauss harmonic` diffusion scheme: k and
+  nut can be up to 0.5% off next to the processor boundaries.
+- OpenFOAM v1912 to v2606 cases that give a time scheme for the
+  compressibility term alone, such as `ddt(thermo:psi,p)`: the entry is
+  ignored and the default time scheme is used. No tutorial does this.
+- OpenFOAM 13 and 14 fires with a semi-implicit single-step reaction and
+  `EhrrCoeff` above 0: the incident radiation can be about 12% off.
 - Stops, not wrong: Lagrangian clouds stop on meshes with plain cyclic
   patches, and `DPMFoam` refuses them.
 
