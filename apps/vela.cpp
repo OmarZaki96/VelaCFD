@@ -1097,6 +1097,24 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
                                        "an OpenFOAM " + std::to_string(v) +
                                            " case is run with OpenFOAM 13's solver forms; results can differ where " +
                                            std::to_string(v) + " changed a solver or a default");
+        } else if (v > 0 && v < 13) {
+            // OpenFOAM 11 and 12 cases (solver modules) run with OpenFOAM
+            // 13's forms; differences measured on their own tutorials are
+            // named.
+            out << "OpenFOAM " << v << " case: run with OpenFOAM 13 forms (controlDict header)\n";
+            std::string known;
+            try {
+                const io::Dictionary d = io::readDictionary(caseDir + "/system/controlDict");
+                if (d.findEntry("solver") && d.get<std::string>("solver") == "compressibleVoF")
+                    known = " (compressibleVoF: OpenFOAM 12's depthCharge2D tutorial differs by 8e-5 in phi after "
+                            "one step)";
+            } catch (const std::exception&) {
+            }
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + std::to_string(v) +
+                                           " case is run with OpenFOAM 13's solver forms; results can differ where 13 "
+                                           "changed a solver or a default" +
+                                           known);
         }
         return;
     }
@@ -1105,6 +1123,16 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     // runs on OpenFOAM 13's libraries: its face centres and number reading.
     if (io::isFoundationCase(caseDir)) {
         io::setFoundationLegacy(true);
+        // Older Foundation releases' applications (OpenFOAM 10 and before
+        // had no solver modules) get the same mix: say so.
+        if (const int v = io::foundationBannerVersion(caseDir); v > 0 && v < 13) {
+            out << "OpenFOAM " << v << " case: run with v1912 solver equations on OpenFOAM 13 library forms\n";
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + std::to_string(v) +
+                                           " case is run with v1912's solver equations on OpenFOAM 13's library "
+                                           "forms; results can differ from OpenFOAM " +
+                                           std::to_string(v));
+        }
         return;
     }
     const char* env = std::getenv("VELA_OPENFOAM_DIALECT");
@@ -1122,6 +1150,31 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     if (io::v2412Dialect() || !forced.empty())
         out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("
             << (forced.empty() ? "controlDict header" : "VELA_OPENFOAM_DIALECT") << ")\n";
+    // Releases between those Vela follows (v2006 to v2212 and older than
+    // v1912 run with v1912's forms, v2306 to v2406 with v2412's) say so
+    // once; a case without a version in its header is run with v1912's
+    // forms and the log says that without a notice.
+    if (forced.empty()) {
+        const std::string vs = "v" + std::to_string(version);
+        if (version > 0 && version != 1912 && version < 2306) {
+            out << "OpenFOAM " << vs << " case: run with v1912 forms (controlDict header)\n";
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + vs +
+                                           " case is run with v1912's solver forms; results can differ where " + vs +
+                                           " changed a solver or a default" +
+                                           (version >= 2006 ? std::string(" (measured on v2212's own tutorials: the "
+                                                                          "scalarTransport function object and "
+                                                                          "rhoPimpleFoam angledDuct follow v2412)")
+                                                            : std::string()));
+        } else if (version >= 2306 && version < 2412) {
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + vs +
+                                           " case is run with v2412's solver forms; results can differ where " + vs +
+                                           " differs from v2412");
+        } else if (version == 0 && !io::isFoundationCase(caseDir)) {
+            out << "No OpenFOAM version in the controlDict header: run with v1912 forms\n";
+        }
+    }
     // v2606 changed heat diffusion in solids with anisotropic conductivity
     // (harmonic face-normal interpolation whatever the scheme) and with
     // several materials across cell zones. Vela follows v2412 there.

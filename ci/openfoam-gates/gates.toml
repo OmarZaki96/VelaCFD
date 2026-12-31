@@ -4175,3 +4175,10 @@ title = "OpenFOAM 13/14 time directory names after a restart from a time named w
 shard = "heat-b"
 script = "tests/io/foundation_restart_time_names_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "versionNotices"
+title = "Notices naming the release whose rules a case from OpenFOAM 10-12, v2006-v2212 or v2306-v2406 is run with (none for 13, v1912, v2412; a log line without a version)"
+shard = "heat-b"
+script = "tests/io/version_notices_validation.sh"
+estimate = 1
