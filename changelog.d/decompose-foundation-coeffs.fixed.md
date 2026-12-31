@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases: a plain `coeffs` dictionary in `decomposeParDict` is no longer read in place of `<method>Coeffs`. OpenFOAM 13/14 ignore it and stop, so Vela now stops too instead of decomposing with settings OpenFOAM would not use.
