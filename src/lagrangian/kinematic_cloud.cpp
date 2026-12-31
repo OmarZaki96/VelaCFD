@@ -95,6 +95,18 @@ bool barycentricPositionsFile(const std::string& path) {
     return n == 4;
 }
 
+// A number of a cloud file, as std::stod reads it (strtod) but accepting
+// subnormal values (OpenFOAM writes e.g. 2e-323; std::stod throws on them).
+// Not readOfScalar's ESI strtold: OpenFOAM v2412 reads these files'
+// numbers as strtod does (MPPIC columnDyM's positions file differs in five
+// numbers, which moves parcels by an ulp).
+double cloudNumber(const std::string& t) {
+    char* end = nullptr;
+    const double d = std::strtod(t.c_str(), &end);
+    if (t.empty() || end != t.c_str() + t.size()) throw std::invalid_argument("bad number '" + t + "'");
+    return d;
+}
+
 // A list of n items of `width` numbers each (vectors in parentheses), as
 // doubles; "N{item}" is expanded.
 std::vector<double> readNumbers(const std::string& path, label n, int width) {
@@ -111,7 +123,7 @@ std::vector<double> readNumbers(const std::string& path, label n, int width) {
         const std::string& t = tok[i++];
         if (t == "(" || t == ")") continue;
         if (t == "}") break;
-        item.push_back(readOfScalar(t));
+        item.push_back(cloudNumber(t));
         if (static_cast<int>(item.size()) == width) {
             if (uniform) {
                 for (label k = 0; k < n; ++k) out.insert(out.end(), item.begin(), item.end());
@@ -140,7 +152,7 @@ std::vector<std::vector<double>> readFieldField(const std::string& path, label n
             ++i;
             std::vector<double> item;
             while (tok.at(i) != "}") {
-                if (tok[i] != "(" && tok[i] != ")") item.push_back(readOfScalar(tok[i]));
+                if (tok[i] != "(" && tok[i] != ")") item.push_back(cloudNumber(tok[i]));
                 ++i;
             }
             ++i;
@@ -148,7 +160,7 @@ std::vector<std::vector<double>> readFieldField(const std::string& path, label n
         } else {
             if (tok.at(i++) != "(") throw bad();
             while (static_cast<long>(v.size()) < m * width) {
-                if (tok.at(i) != "(" && tok[i] != ")") v.push_back(readOfScalar(tok[i]));
+                if (tok.at(i) != "(" && tok[i] != ")") v.push_back(cloudNumber(tok[i]));
                 ++i;
             }
             while (tok.at(i) == ")" && width > 1 && i + 1 < tok.size() && tok[i + 1] == ")") ++i;
@@ -178,7 +190,7 @@ std::vector<Vec3> readVectorList(const std::string& path) {
             } else if (t == ")") {
                 if (--depth == 0) break;
             } else {
-                v.push_back(readOfScalar(t));
+                v.push_back(cloudNumber(t));
             }
         }
         if (v.size() % 3 != 0) throw std::runtime_error(path + ": cannot read the list of vectors");

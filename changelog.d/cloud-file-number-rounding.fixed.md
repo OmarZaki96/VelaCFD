@@ -1,0 +1,1 @@
+- Cloud files (positions and parcel fields) are read with plain `strtod` again, still accepting subnormal values. The long-double read used since the subnormal fix rounded a few numbers of an OpenFOAM v2412 positions file differently, which moved parcels by one unit in the last place and changed MPPIC results.
