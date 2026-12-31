@@ -2118,7 +2118,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationSplitTurbulence"
-title = "OpenFOAM 13 kOmegaSST on a skewed mesh and OpenFOAM 14 LRR on 2 processors (wall-distance correction across processor faces, stale epsilon processor values) against stored OpenFOAM 2-process results"
+title = "OpenFOAM 13/14 turbulence split, restarted and on skewed meshes (kOmegaSST, LRR, v2f, DeardorffDiffStress, shockFluid kOmegaSST and supersonicFreestream) against stored OpenFOAM results"
 shard = "heat-a"
 script = "tests/models/foundation_split_turbulence_validation.sh"
 estimate = 1

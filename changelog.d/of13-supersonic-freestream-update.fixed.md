@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `shockFluid`: the velocity patches are updated once per corrector, from the velocity and pressure at its start, as OpenFOAM's momentum matrix does. A `supersonicFreestream` far field had been updated again from the new velocity (velocity 1e-4 off on that patch from the first step).

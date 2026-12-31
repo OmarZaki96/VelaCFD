@@ -814,7 +814,10 @@ void RhoCentralSolver::step() {
     // new velocity). v1912 assembles after the explicit update.
     std::unique_ptr<fv::fvVectorMatrix> UVisc;
     if (foundation_ && !inviscid_) {
-        U.correctFixedValueBoundaries();
+        // The matrix constructor's updateCoeffs: a patch that sets its value
+        // there (a moving wall) takes it now; the others (mixed far fields)
+        // keep their face values until the solve evaluates them.
+        U.updateCoeffs();
         UVisc = std::make_unique<fv::fvVectorMatrix>(fv::fvm::laplacian(
             muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"), schemes_.grad("grad(U)")));
     }
@@ -847,8 +850,16 @@ void RhoCentralSolver::step() {
             }
         }
         logDiagonal("rhoU", true);
+        // OpenFOAM 13 updates the U patches once, when its momentum matrix
+        // is constructed, from the U and p at the start of the corrector
+        // (a supersonicFreestream far field reads the old cells); the
+        // solve's evaluation then keeps those coefficients.
+        if (foundation_) U.updateCoeffs();
         velocityKernel(nc, rhoU_->internal().data(), rho.internal().data(), U.internal().data());
-        U.correctBoundaryConditions();
+        if (foundation_ && !inviscid_)
+            U.evaluateBoundaries();  // the viscous solve below evaluates (and clears) them
+        else
+            U.correctBoundaryConditions();
         rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
         if (!inviscid_) {
             // solve(fvm::ddt(rho, U) - fvc::ddt(rho, U) - fvm::laplacian(muEff, U) - fvc::div(tauMC))
