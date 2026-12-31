@@ -1,0 +1,84 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       polyBoundaryMesh;
+    location    "constant/polyMesh";
+    object      boundary;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+8
+(
+    walls
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          24;
+        startFace       66;
+    }
+    outlet
+    {
+        type            patch;
+        nFaces          3;
+        startFace       90;
+    }
+    aCouple
+    {
+        type            cyclicACMI;
+        inGroups        1(cyclicACMI);
+        nFaces          6;
+        startFace       93;
+        matchTolerance  0.0001;
+        transform       unknown;
+        neighbourPatch  bCouple;
+        AMIMethod       faceAreaWeightAMI;
+        requireMatch    0;
+        restartUncoveredSourceFace 1;
+        nonOverlapPatch aBlockage;
+    }
+    aBlockage
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          6;
+        startFace       99;
+    }
+    bCouple
+    {
+        type            cyclicACMI;
+        inGroups        1(cyclicACMI);
+        nFaces          3;
+        startFace       105;
+        matchTolerance  0.0001;
+        transform       unknown;
+        neighbourPatch  aCouple;
+        AMIMethod       faceAreaWeightAMI;
+        requireMatch    0;
+        restartUncoveredSourceFace 1;
+        nonOverlapPatch bBlockage;
+    }
+    bBlockage
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          3;
+        startFace       108;
+    }
+    spare
+    {
+        type            patch;
+        nFaces          0;
+        startFace       111;
+    }
+    frontAndBack
+    {
+        type            empty;
+        inGroups        1(empty);
+        nFaces          84;
+        startFace       111;
+    }
+)
+
+// ************************************************************************* //

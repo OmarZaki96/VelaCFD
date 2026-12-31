@@ -79,18 +79,37 @@ std::vector<label> orderHexRefinementFaces(const PolyMesh& oldMesh, const std::v
         std::set_intersection(nbrBegin(a), nbrEnd(a), nbrBegin(b), nbrEnd(b), std::back_inserter(out));
         return out;
     };
-    // The new point splitting old edge (a, b), or -1.
+    // The new point splitting old edge (a, b), or -1: the lowest common
+    // neighbour that is a new point.
     auto edgeSplit = [&](label a, label b) {
         if (std::binary_search(nbrBegin(a), nbrEnd(a), b)) return label(-1);
-        for (label p : common(a, b))
-            if (p >= nOldPoints) return p;
+        auto i = nbrBegin(a), j = nbrBegin(b);
+        const auto ie = nbrEnd(a), je = nbrEnd(b);
+        while (i != ie && j != je) {
+            if (*i < *j)
+                ++i;
+            else if (*j < *i)
+                ++j;
+            else {
+                if (*i >= nOldPoints) return *i;
+                ++i;
+                ++j;
+            }
+        }
         return label(-1);
     };
     // Old cells() order.
-    std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(oldMesh.nCells));
-    for (label f = 0; f < oldMesh.nFaces(); ++f) cellFaces[static_cast<std::size_t>(oldMesh.owner[f])].push_back(f);
-    for (label f = 0; f < oldMesh.nInternalFaces(); ++f)
-        cellFaces[static_cast<std::size_t>(oldMesh.neighbour[f])].push_back(f);
+    // (compressed rows: owned faces, then neighboured ones, each ascending)
+    std::vector<label> cfStart(static_cast<std::size_t>(oldMesh.nCells) + 1, 0), cfList;
+    for (label f = 0; f < oldMesh.nFaces(); ++f) ++cfStart[static_cast<std::size_t>(oldMesh.owner[f]) + 1];
+    for (label f = 0; f < oldMesh.nInternalFaces(); ++f) ++cfStart[static_cast<std::size_t>(oldMesh.neighbour[f]) + 1];
+    for (label c = 0; c < oldMesh.nCells; ++c) cfStart[c + 1] += cfStart[c];
+    cfList.resize(static_cast<std::size_t>(cfStart.back()));
+    {
+        std::vector<label> fill(cfStart.begin(), cfStart.end() - 1);
+        for (label f = 0; f < oldMesh.nFaces(); ++f) cfList[fill[oldMesh.owner[f]]++] = f;
+        for (label f = 0; f < oldMesh.nInternalFaces(); ++f) cfList[fill[oldMesh.neighbour[f]]++] = f;
+    }
     // The new internal faces of each refined cell: the internal faces
     // through its centre (the first new points, by cell).
     const label nRefined = static_cast<label>(refined.size());
@@ -127,16 +146,22 @@ std::vector<label> orderHexRefinementFaces(const PolyMesh& oldMesh, const std::v
         return found;
     };
     std::vector<label> cellMids;
+    cellMids.reserve(refined.size());
+    std::vector<label> fv, nf, k, cur;
+    // Per edge mid of a cell: its anchors and its face centres (few).
+    struct EdgeInfo {
+        label em;
+        std::pair<label, label> anchors, faceMids;
+    };
+    std::vector<EdgeInfo> edgeInfo;
     for (std::size_t r = 0; r < refined.size(); ++r) {
         const label c = refined[r];
         const label cLevel = oldCellLevel[static_cast<std::size_t>(c)];
         // Cell centres are the first new points, by cell.
         const label cellMid = nOldPoints + static_cast<label>(r);
         cellMids.push_back(cellMid);
-        const auto& cf = cellFaces[static_cast<std::size_t>(c)];
-        auto faceVerts = [&](label f) {
-            return std::vector<label>(oldMesh.face(f), oldMesh.face(f) + oldMesh.faceSize(f));
-        };
+        const label* cfB = cfList.data() + cfStart[static_cast<std::size_t>(c)];
+        const label* cfE = cfList.data() + cfStart[static_cast<std::size_t>(c) + 1];
         // Walks from fp in the given direction to the first point of `want`.
         auto findLevel = [&](const std::vector<label>& fv, label fp, bool forward, label want) {
             const label n = static_cast<label>(fv.size());
@@ -158,11 +183,17 @@ std::vector<label> orderHexRefinementFaces(const PolyMesh& oldMesh, const std::v
             }
             return fv[static_cast<std::size_t>(findLevel(fv, fp1, forward, cLevel + 1))];
         };
-        std::map<label, std::pair<label, label>> toAnchors, toFaceMids;
+        edgeInfo.clear();
+        const auto findInfo = [&](label em) -> EdgeInfo* {
+            for (EdgeInfo& e : edgeInfo)
+                if (e.em == em) return &e;
+            return nullptr;
+        };
         int nAdded = 0;
-        for (label f : cf) {
+        for (const label* fIt = cfB; fIt != cfE; ++fIt) {
+            const label f = *fIt;
             if (nAdded == 12) break;
-            const std::vector<label> fv = faceVerts(f);
+            fv.assign(oldMesh.face(f), oldMesh.face(f) + oldMesh.faceSize(f));
             const label n = static_cast<label>(fv.size());
             label nAnchors = 0, anchorFp = -1;
             for (label i = 0; i < n; ++i)
@@ -194,36 +225,31 @@ std::vector<label> orderHexRefinementFaces(const PolyMesh& oldMesh, const std::v
                     const bool faceOrder = pass == 0;
                     const label em = edgeMidOf(fv, fp0, faceOrder);
                     bool changed = false, twoAnchors = false, twoFaces = false;
-                    auto ia = toAnchors.find(em);
-                    if (ia == toAnchors.end()) {
-                        toAnchors[em] = {p0, -1};
+                    EdgeInfo* info = findInfo(em);
+                    if (!info) {
+                        edgeInfo.push_back({em, {p0, -1}, {fmid, -1}});
                     } else {
-                        auto& e = ia->second;
+                        auto& e = info->anchors;
                         if (p0 != e.first && e.second == -1) {
                             e.second = p0;
                             changed = true;
                         }
                         twoAnchors = e.first != -1 && e.second != -1;
-                    }
-                    auto iff = toFaceMids.find(em);
-                    if (iff == toFaceMids.end()) {
-                        toFaceMids[em] = {fmid, -1};
-                    } else {
-                        auto& e = iff->second;
-                        if (fmid != e.first && e.second == -1) {
-                            e.second = fmid;
+                        auto& g = info->faceMids;
+                        if (fmid != g.first && g.second == -1) {
+                            g.second = fmid;
                             changed = true;
                         }
-                        twoFaces = e.first != -1 && e.second != -1;
+                        twoFaces = g.first != -1 && g.second != -1;
                     }
                     if (!(changed && twoAnchors && twoFaces)) continue;
                     ++nAdded;
-                    const auto& an = toAnchors[em];
-                    const auto& fms = toFaceMids[em];
+                    const auto& an = info->anchors;
+                    const auto& fms = info->faceMids;
                     const label otherFm = fms.first == fmid ? fms.second : fms.first;
                     const bool fwd = faceOrder == owned;
                     const label s0 = fwd ? fmid : otherFm, s2 = fwd ? otherFm : fmid;
-                    std::vector<label> nf{s0};
+                    nf.assign(1, s0);
                     auto split = [&](label a, label b) {
                         if (a < nOldPoints && b < nOldPoints) {
                             const label e = edgeSplit(a, b);
@@ -238,13 +264,13 @@ std::vector<label> orderHexRefinementFaces(const PolyMesh& oldMesh, const std::v
                     const label otherAnchor = an.first == p0 ? an.second : an.first;
                     // Children are numbered by ascending anchor label.
                     if (!(p0 < otherAnchor)) std::reverse(nf.begin() + 1, nf.end());
-                    std::vector<label> k = nf;
+                    k = nf;
                     std::sort(k.begin(), k.end());
                     const label g = findFace(r, k);
                     if (g < 0) throw std::runtime_error("hexRef8 face order: new internal face not found");
                     label* v = m.faceVertices.data() + m.faceOffsets[static_cast<std::size_t>(g)];
                     const label sz = m.faceSize(g);
-                    std::vector<label> cur(v, v + sz);
+                    cur.assign(v, v + sz);
                     bool rot = false;
                     for (label i = 0; i < sz && !rot; ++i) {
                         std::rotate(cur.begin(), cur.begin() + 1, cur.end());

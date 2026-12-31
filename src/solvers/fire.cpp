@@ -269,7 +269,7 @@ namespace {
 // The pyrolysis region's coupled temperature condition sits on the gas's T
 // too: allowed while a fire solver exists.
 const std::string& allowRegionCoupling(const std::string& caseDir) {
-    fv::setRegionCouplingActive(true);
+    fv::setRegionCouplingActive(true, false);
     fv::setFilmPyrolysisCouplingActive(true);
     return caseDir;
 }
@@ -301,7 +301,10 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
                        "reactingCloud1Properties: active Lagrangian clouds in fireFoam are not supported yet");
     }
     // createPyrolysisModel.H
+    // (The panel sets its own external walls.)
+    fv::setRegionCouplingActive(true);
     pyrolysis_ = Pyrolysis::New(case_, startTimeName_, log_);
+    fv::setRegionCouplingActive(true, false);
     if (const io::Dictionary* d = readConstantDict(case_, "additionalControls", keep)) {
         solvePrimary_ = d->getOrDefault<bool>("solvePrimaryRegion", true);
         solvePyrolysis_ = d->getOrDefault<bool>("solvePyrolysisRegion", true);
@@ -375,9 +378,9 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
                                               " is not supported yet (EDM, infinitelyFastChemistry, diffusion, "
                                               "FSD, zoneCombustion)");
         }
-        active_ = d->getOrDefault<bool>("active", true);
-        const io::Dictionary* c = d->findDict(model + "Coeffs");
-        if (!c) c = d;  // optionalSubDict
+        // OpenFOAM 13 and 14 have no `active` switch.
+        active_ = io::foundationDialect() || d->getOrDefault<bool>("active", true);
+        const io::Dictionary* c = &io::modelTypeDict(*d, model);
         semiImplicit_ = c->get<bool>("semiImplicit");
         if (model_ == Model::EDM) {
             CEDC_ = static_cast<scalar>(c->get<double>("CEDC"));
@@ -824,7 +827,11 @@ void FireSolver::hydrostaticInitialisation() {
     const io::Dictionary& d = algorithmDict();
     // OpenFOAM 13's fluid modules spell it hydrostaticInitialisation.
     const char* key = io::foundationDialect() ? "hydrostaticInitialisation" : "hydrostaticInitialization";
-    if (!d.getOrDefault<bool>(key, false)) return;
+    if (!d.getOrDefault<bool>(key, false)) {
+        // OpenFOAM 13/14: p_rgh = p - rho gh - pRef; v1912 to v2606 keep it.
+        if (io::foundationDialect()) pRghFromP();
+        return;
+    }
     const label nCorr = d.getOrDefault<label>("nHydrostaticCorrectors", 5);
     // ph_rgh from the time directory "0".
     phRghData_ = case_.readField("ph_rgh", "0");
@@ -934,6 +941,12 @@ void FireSolver::correctCombustion() {
                 const auto gF = fv::fvc::grad(Yf, schemes_.grad("grad(" + Yf.name() + ")"));
                 const auto gO = fv::fvc::grad(Yo, schemes_.grad("grad(" + Yo.name() + ")"));
                 const fv::volScalarField* nut = turbulence_->findField("nut");
+                // OpenFOAM 13/14: the thermo's density times nuEff.
+                fv::volScalarField rhoThermo = scalarTemp(*ctx_, "thermo:rho");
+                if (io::foundationDialect()) {
+                    thermo_->rho(rhoThermo);
+                    rho = rhoThermo.internal().data();
+                }
                 diffusionKernel(nc, rho, thermo_->mu().internal().data(), nut ? nut->internal().data() : nullptr,
                                 gF.internal().data(), gO.internal().data(), Yf.internal().data(), Yo.internal().data(),
                                 C_, wFuel_.data());
@@ -942,6 +955,13 @@ void FireSolver::correctCombustion() {
             ifcKernel(nc, rho, YF, YO, r.s, static_cast<scalar>(time_->deltaT()) * C_, wFuel_.data());
         }
     }
+    updateQdot();
+    profileMark("combustion");
+}
+
+void FireSolver::updateQdot() {
+    const label nc = ctx_->nCells();
+    const SingleStepReaction& r = reaction_;
     // Qdot = -qFuel (R(YFuel) & YFuel).
     const auto F = static_cast<std::size_t>(r.fuel);
     qdotKernel(nc, ctx_->mesh().view(), wFuel_.data(), r.stoich[F], semiImplicit_, static_cast<scalar>(r.specieProd[F]),
@@ -953,7 +973,6 @@ void FireSolver::correctCombustion() {
         const scalar* zm = zoneMask_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { q[c] *= zm[c]; });
     }
-    profileMark("combustion");
 }
 
 void FireSolver::correctFSD() {
@@ -1152,6 +1171,13 @@ void FireSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
 }
 
 void FireSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 evaluate Qdot here, with the new fuel mass fraction;
+        // its matrix R(YFuel) updates the fuel's conditions, so the next fuel
+        // equation keeps the inflow faces of the flux as it is now.
+        if (semiImplicit_) updateQdot();
+        thermo_->Y(reaction_.fuel).updateCoeffs();
+    }
     // == Qdot (+ surfaceFilm.Sh())
     addCellSource(E, Qdot().internal().data());
     if (filmSh_.size()) addFilmSource(E, filmSh_);
@@ -1280,7 +1306,7 @@ void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCor
         pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
         if (filmSrho_.size()) addFilmSource(pEqn, filmSrho_);  // == surfaceFilm.Srho()
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = o.finalCorrector && finalNonOrth;
+        const bool finalInner = o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");
@@ -1332,21 +1358,26 @@ void FireSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    solveContinuity();  // rhoEqn.H
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
+    // before prePredictor solves rhoEqn (not with SIMPLErho).
+    const bool foundationPrev = io::foundationCompressibleForms();
+    if (foundationPrev) storePrevIterRho();
+    if (!foundationSimpleRho()) solveContinuity();  // rhoEqn.H
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
-        storePrevIterRho();
+        if (!foundationPrev || outer > 1) storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentumPRgh(*UEqn, final);
             updateK();
         }
         fsdFinal_ = final;
-        solveSpecies();      // YEEqn.H: combustion, species ...
-        solveEnergy(final);  // ... radiation and the energy
+        solveSpecies(true, final);                             // YEEqn.H: combustion, species ...
+        solveEnergy(final);                                    // ... radiation and the energy
         {
             const std::vector<scalar> T = thermo_->T().internal().toHost();
             scalar mn = 1e300, mx = -1e300;
@@ -1395,7 +1426,8 @@ int FireSolver::run() {
     while (time_->running()) {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        if (adjust) {
+        // (OpenFOAM 13/14: foamRun's adjustDeltaT below is the only limit.)
+        if (adjust && !io::foundationDialect()) {
             // setMultiRegionDeltaT.H, then setDeltaT.H.
             const double dt0 = time_->deltaT();
             double diNum = pyrolysis_ ? pyrolysis_->solidRegionDiffNo(dt0) : -1e300;

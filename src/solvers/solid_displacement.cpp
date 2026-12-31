@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/fill.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -179,14 +181,21 @@ void stressKernel(label n, const Tensor* sigmaD, const scalar* T, scalar rho, sc
 SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std::ostream& log)
     : SolidDisplacementSolver(caseDir, log, false) {}
 
-SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std::ostream& log, bool equilibrium)
+SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std::ostream& log,
+                                                 const std::string& region)
+    : SolidDisplacementSolver(caseDir, log, false, region) {}
+
+SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std::ostream& log, bool equilibrium,
+                                                 const std::string& region)
     : IncompressibleSolver(caseDir, log, "SIMPLE",
-                           [] {
+                           [&] {
                                Setup s;
                                s.passive = true;
                                s.readU = false;
+                               s.region = region;
                                return s;
                            }()),
+      region_(!region.empty()),
       equilibrium_(equilibrium) {
     // OpenFOAM 13's solidDisplacement module: constant/physicalProperties
     // (solidDisplacementThermo) and the PIMPLE controls.
@@ -225,16 +234,21 @@ void SolidDisplacementSolver::readFoundationProperties() {
     DT_ = kappa / (rho_ * Cv);
     // The solid thermo reads T always; only thermal stress solves it (the
     // solid module's energy equation, e = Cv (T - Tstd) with constant Cv).
-    Tdata_ = case_.readField("T", startTimeName_);
-    T_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Tdata_));
-    ctx_->registry().add(*T_);
-    if (thermalStress_) DTField_ = std::make_unique<fv::volScalarField>(ctx, "DT", DT_, "calculated");
+    if (region_) {
+        // The region's temperature, copied from the multi-region solver.
+        T_ = std::make_unique<fv::volScalarField>(ctx, "T", scalar(0), "calculated");
+    } else {
+        Tdata_ = case_.readField("T", startTimeName_);
+        T_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Tdata_));
+        ctx_->registry().add(*T_);
+    }
+    if (thermalStress_ && !region_) DTField_ = std::make_unique<fv::volScalarField>(ctx, "DT", DT_, "calculated");
     const io::Dictionary& sd = stressDict();
     compactNormalStress_ = sd.get<bool>("compactNormalStress");
     accFac_ = static_cast<scalar>(sd.getOrDefault<double>("accelerationFactor", 1));
-    (void)sd.getOrDefault<double>("D", 0);
     nOuter_ = static_cast<int>(sd.getOrDefault<label>("nOuterCorrectors", 1));
-    if (const io::Entry* e = sd.findEntry("nCorrectors")) e->markUsed();
+    nCorr_ = static_cast<int>(sd.getOrDefault<label>("nCorrectors", 1));
+    DTol_ = static_cast<scalar>(sd.getOrDefault<double>("D", 0));
     // fvSchemes::steady(): d2dt2Schemes' default when given, else
     // ddtSchemes'. Unsteady cases solve with the <field>Final solver
     // controls (one outer corrector is the final one).
@@ -313,6 +327,13 @@ void SolidDisplacementSolver::readDisplacement() {
     Ddata_ = case_.readField("D", startTimeName_);
     D_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, Ddata_));
     ctx_->registry().add(*D_);
+    // A restart's D_0 is D's old level for the first step's d2dt2 (its
+    // old-old level then); without it both start as D.
+    if (!equilibrium_ && case_.hasField("D_0", startTimeName_)) {
+        const fv::volVectorField d0 = makeOldTimeField<Vec3>(ctx, case_.readField("D_0", startTimeName_));
+        D0_.assign(d0.internalToHost());
+        D0b_.assign(d0.boundaryToHost());
+    }
     for (label i = 0; i < D_->nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = D_->patchField(i);
         if (pf.type() != "tractionDisplacement") continue;
@@ -321,7 +342,15 @@ void SolidDisplacementSolver::readDisplacement() {
         Traction t;
         t.patch = i;
         const std::vector<double> tv = io::readPatchEntry(pd, "traction", 3, n);
-        const std::vector<double> pv = io::readPatchEntry(pd, "pressure", 1, n);
+        std::vector<double> pv;
+        if (io::foundationDialect()) {
+            // OpenFOAM 13/14: a Function1 of time (uniform 0, a table, ...).
+            t.pressureFn = fv::Function1<scalar>::New("pressure", pd);
+            t.pressureNow = t.pressureFn->value(std::stod(startTimeName_));
+            pv.assign(n, static_cast<double>(t.pressureNow));
+        } else {
+            pv = io::readPatchEntry(pd, "pressure", 1, n);
+        }
         std::vector<Vec3> tr(n);
         for (std::size_t k = 0; k < n; ++k)
             tr[k] = {static_cast<scalar>(tv[3 * k]), static_cast<scalar>(tv[3 * k + 1]),
@@ -338,6 +367,10 @@ void SolidDisplacementSolver::readDisplacement() {
         io::FieldData cd = case_.hasField("Dcorr", startTimeName_) ? case_.readField("Dcorr", startTimeName_) : Ddata_;
         cd.name = "Dcorr";
         Dcorr_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, cd));
+        // ... then zeroed (OpenFOAM: Dcorr *= 0.0, cells and patch values),
+        // so a restart from a displaced D starts with no correction.
+        fillArray(Dcorr_->internal(), Dcorr_->internal().size(), Vec3{});
+        fillArray(Dcorr_->boundary(), Dcorr_->boundary().size(), Vec3{});
     }
 
     // The stress divergence is Gauss linear or Gauss cubic (others refused).
@@ -361,13 +394,17 @@ void SolidDisplacementSolver::readDisplacement() {
     log_ << "Calculating stress field sigmaD\n\n";
     sigmaD_ = std::make_unique<fv::volTensorField>(ctx, "sigmaD", Tensor{}, "calculated");
     if (equilibrium_) {
-        // sigmaD from D, and the explicit stress sigmaExp of the correction.
+        // sigmaD from D, and the explicit stress sigmaExp of the (zero)
+        // correction: zero (it was computed from grad(D), which only agrees
+        // at a start from rest: a restart was 3x off).
         const auto gradD = fv::fvc::grad(*D_, schemes_.grad("grad(D)"));
         sigmaExp_ = std::make_unique<fv::volTensorField>(ctx, "sigmaExp", Tensor{}, "calculated");
         equilibriumKernel(gradD.internal().size(), gradD.internal().data(), mu_, lambda_, scalar(1), true,
                           sigmaD_->internal().data(), sigmaExp_->internal().data());
         equilibriumKernel(gradD.boundary().size(), gradD.boundary().data(), mu_, lambda_, scalar(1), true,
                           sigmaD_->boundary().data(), sigmaExp_->boundary().data());
+        fillArray(sigmaExp_->internal(), sigmaExp_->internal().size(), Tensor{});
+        fillArray(sigmaExp_->boundary(), sigmaExp_->boundary().size(), Tensor{});
         reportNotices(false);
         return;
     }
@@ -421,7 +458,10 @@ const fv::volScalarField* SolidDisplacementSolver::findExtraScalarField(const st
 
 void SolidDisplacementSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*D_, Ddata_));
-    if (T_) data.push_back(toFieldData(*T_, Tdata_));
+    // d2dt2 Euler: D_0 (the previous step's D) is written once D has an
+    // old-old level, as OpenFOAM does, so that a restart keeps the velocity.
+    if (!steady_ && writeD0_ && D0_.size() != 0) data.push_back(toOldTimeFieldData(*D_, Ddata_, D0_, D0b_));
+    if (T_ && !region_) data.push_back(toFieldData(*T_, Tdata_));
     // calculateStress.H: sigma and sigmaEq.
     const fv::FvContext& ctx = *ctx_;
     fv::VolField<SymmTensor> sigma(ctx, "sigma", SymmTensor{}, "calculated");
@@ -487,6 +527,13 @@ void SolidDisplacementSolver::updateTractions() {
     for (Traction& t : tractions_) {
         auto& mp = dynamic_cast<fv::MixedPatchField<Vec3>&>(F.patchField(t.patch));
         if (mp.size() == 0) continue;
+        if (t.pressureFn && !t.pressureFn->isConstant() && hasRunTime()) {
+            const scalar pNow = t.pressureFn->value(runTime().value());
+            if (pNow != t.pressureNow) {
+                t.pressureNow = pNow;
+                t.pressure.assign(std::vector<scalar>(static_cast<std::size_t>(mp.size()), pNow));
+            }
+        }
         tractionKernel(mp.size(), mp.start(), mp.boundaryStart(), m, t.traction.data(), t.pressure.data(),
                        F.internal().data(), F.boundary().data(), sigmaD_->boundary().data(),
                        thermalStress_ ? T_->boundary().data() : nullptr, rho_, twoMuLambda, threeKalpha_,
@@ -558,8 +605,11 @@ void SolidDisplacementSolver::iterate() {
             D00_.assign(D_->internalToHost());
         } else {
             D00_.assign(D0_.toHost());
+            writeD0_ = true;
         }
         D0_.assign(D_->internalToHost());
+        D0b_.assign(D_->boundaryToHost());
+        if (++stepsRun_ >= 2) writeD0_ = true;
     }
     if (T_) T_->storeOldTime();
     if (foundation_) {
@@ -625,7 +675,6 @@ void SolidDisplacementSolver::addThermalStress(fv::fvVectorMatrix& DEqn) {
 // (D.oldTime() is first made by that very expression, so not on a run's
 // first step), and the stress update.
 void SolidDisplacementSolver::iterateFoundation() {
-    const scalar twoMuLambda = scalar(2) * mu_ + lambda_;
     const bool accelerate = steady_ && accFac_ > 1;
     if (accelerate && haveDStart_) {
         DStart_.assign(D_->internalToHost());
@@ -634,26 +683,92 @@ void SolidDisplacementSolver::iterateFoundation() {
     for (int outer = 0; outer < nOuter_; ++outer) {
         const std::string suffix = outer + 1 == nOuter_ ? finalSuffix_ : std::string();
         if (thermalStress_) solveTemperature("e" + suffix);
-        updateTractions();
-        fv::fvVectorMatrix DEqn = d2dt2();
-        DEqn -= fv::fvm::laplacian(twoMuLambda, *D_, schemes_.laplacian("laplacian(DD,D)"), schemes_.grad("grad(D)"));
-        DEqn.addSource(divSigmaExp_->internal(), 1);
-        if (thermalStress_) addThermalStress(DEqn);
-        logSolve(DEqn.solve(linearSolver("D" + suffix)));
-        if (accelerate && haveDStart_) {
-            accelerateKernel(ctx_->nCells(), accFac_ - scalar(1), DStart_.data(), D_->internal().data());
-            accelerateKernel(D_->boundary().size(), accFac_ - scalar(1), DStartB_.data(), D_->boundary().data());
-        }
-        if (!compactNormalStress_) {
-            // divSigmaExp = div(DEqn.flux())
-            const auto fl = DEqn.flux();
-            const Array<Vec3> sum = fv::fvc::surfaceIntegrate(fl);
-            divideByVKernel(ctx_->nCells(), sum.data(), ctx_->view().m.V, divSigmaExp_->internal().data());
-        }
-        updateSigma();
+        // OpenFOAM 14 repeats the D solve while its initial residual is
+        // above the PIMPLE D tolerance, up to nCorrectors times (as in
+        // solveRegionDisplacement); OpenFOAM 13 solves once.
+        const int nCorr = io::foundationVersion() >= 14 ? nCorr_ : 1;
+        int iCorr = 0;
+        scalar r0 = 0;
+        do {
+            r0 = solveDisplacementOnce(suffix);
+        } while (r0 > DTol_ && ++iCorr < nCorr);
     }
     haveDStart_ = true;
     profileMark("stress analysis");
+}
+
+scalar SolidDisplacementSolver::solveDisplacementOnce(const std::string& suffix) {
+    const scalar twoMuLambda = scalar(2) * mu_ + lambda_;
+    const bool accelerate = steady_ && accFac_ > 1;
+    updateTractions();
+    fv::fvVectorMatrix DEqn = d2dt2();
+    DEqn -= fv::fvm::laplacian(twoMuLambda, *D_, schemes_.laplacian("laplacian(DD,D)"), schemes_.grad("grad(D)"));
+    DEqn.addSource(divSigmaExp_->internal(), 1);
+    if (thermalStress_) addThermalStress(DEqn);
+    const std::vector<linalg::SolverPerformance> perf = DEqn.solve(linearSolver("D" + suffix));
+    logSolve(perf);
+    scalar r0 = 0;
+    for (const auto& q : perf) r0 = std::max(r0, q.initialResidual);
+    if (accelerate && haveDStart_) {
+        accelerateKernel(ctx_->nCells(), accFac_ - scalar(1), DStart_.data(), D_->internal().data());
+        accelerateKernel(D_->boundary().size(), accFac_ - scalar(1), DStartB_.data(), D_->boundary().data());
+    }
+    if (!compactNormalStress_) {
+        // divSigmaExp = div(DEqn.flux())
+        const auto fl = DEqn.flux();
+        const Array<Vec3> sum = fv::fvc::surfaceIntegrate(fl);
+        divideByVKernel(ctx_->nCells(), sum.data(), ctx_->view().m.V, divSigmaExp_->internal().data());
+    }
+    updateSigma();
+    return r0;
+}
+
+void SolidDisplacementSolver::setTemperature(const std::vector<scalar>& internal, const std::vector<scalar>& boundary) {
+    T_->setInternal(internal);
+    T_->boundary().assign(boundary);
+}
+
+// OpenFOAM 13 and 14 solidDisplacement::pressureCorrector in foamMultiRun.
+// OpenFOAM 13's corrector loop lacks its `do` (one solve); OpenFOAM 14
+// repeats while the initial residual is above the PIMPLE D tolerance, up
+// to nCorrectors times.
+void SolidDisplacementSolver::solveRegionDisplacement(bool finalIter) {
+    const bool accelerate = steady_ && accFac_ > 1;
+    if (accelerate && haveDStart_) {
+        DStart_.assign(D_->internalToHost());
+        DStartB_.assign(D_->boundaryToHost());
+    }
+    const std::string suffix = finalIter ? finalSuffix_ : std::string();
+    const int nCorr = io::foundationVersion() >= 14 ? nCorr_ : 1;
+    int iCorr = 0;
+    scalar r0 = 0;
+    do {
+        r0 = solveDisplacementOnce(suffix);
+    } while (r0 > DTol_ && ++iCorr < nCorr);
+    haveDStart_ = true;
+}
+
+std::vector<scalar> SolidDisplacementSolver::patchNormalGap(label patch) const {
+    const Patch& p = ctx_->patches().at(static_cast<std::size_t>(patch));
+    const std::vector<Vec3>& Sf = ctx_->mesh().hostGeometry().faceAreas;
+    const std::vector<Vec3> Db = D_->boundaryToHost();
+    const label b0 = p.start - ctx_->nInternalFaces();
+    std::vector<scalar> out(static_cast<std::size_t>(p.size));
+    for (label k = 0; k < p.size; ++k) {
+        const Vec3& S = Sf[static_cast<std::size_t>(p.start + k)];
+        const Vec3 nf = S / std::sqrt(dot(S, S));
+        out[static_cast<std::size_t>(k)] = dot(-nf, Db[static_cast<std::size_t>(b0 + k)]);
+    }
+    return out;
+}
+
+void SolidDisplacementSolver::writeRegionFields() {
+    std::vector<io::FieldData> data;
+    extraWriteData(data);
+    std::vector<const io::FieldData*> ptrs;
+    for (const auto& d : data) ptrs.push_back(&d);
+    case_.setTimePrecision(time_->control().timePrecision);
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
 }
 
 int SolidDisplacementSolver::run() {

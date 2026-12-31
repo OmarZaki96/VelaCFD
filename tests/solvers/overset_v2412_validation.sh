@@ -223,10 +223,10 @@ check "$C" 0.003 U p cellTypes
 # setting a hole value. It has POROUS cells, holes that become calculated
 # cells, a moving wall around the hole and acceptors that are donors of
 # other acceptors.
-# rotatingSquare case divScheme nSteps [ddtScheme]
+# rotatingSquare case divScheme nSteps [ddtScheme] [gradScheme]
 RSQ_MESH="$REF/rotatingSquareMesh"
 rotatingSquare() {
-local c=$1 div=$2 n=$3 ddt=${4:-Euler} end
+local c=$1 div=$2 n=$3 ddt=${4:-Euler} grad=${5:-Gauss linear} end
 end=$(python3 -c "print(repr(0.02 * $n))")
 rm -rf "$c"
 mkdir -p "$c/constant/polyMesh" "$c/system" "$c/0"
@@ -251,7 +251,7 @@ EOF
 } > "$c/system/controlDict"
 { rsqHeader dictionary fvSchemes; cat <<EOF
 ddtSchemes { default $ddt; }
-gradSchemes { default Gauss linear; }
+gradSchemes { default $grad; }
 divSchemes
 {
     default none;
@@ -550,6 +550,22 @@ check "$C" 0.06 U p cellTypes
 
 # The walls as a symmetry patch: HbyA is a copy of U assigned rAU*H, so the
 # symmetry condition evaluates and carries no normal flux.
+# linearUpwind: its correction enters as fvc::surfaceIntegrate, whose result
+# interpolates its interpolated cells.
+C="$WORK/rotatingSquareLinearUpwind"
+echo "== rotatingSquareLinearUpwind"
+rotatingSquare "$C" "Gauss linearUpwind grad(U)" 2
+run "$C" overPimpleDyMFoam
+check "$C" 0.04 U p cellTypes
+
+# leastSquares and cellLimited take the overset patch's neighbour value,
+# which is zero (oversetFvPatchField::patchNeighbourField).
+C="$WORK/rotatingSquareLeastSquaresLimitedLinear"
+echo "== rotatingSquareLeastSquaresLimitedLinear"
+rotatingSquare "$C" "Gauss limitedLinear 1" 2 Euler "cellLimited leastSquares 1"
+run "$C" overPimpleDyMFoam
+check "$C" 0.04 U p cellTypes
+
 C="$WORK/rotatingSquareSymmetry"
 echo "== rotatingSquareSymmetry"
 rotatingSquare "$C" "Gauss linear" 3
@@ -571,7 +587,10 @@ rm -rf "$WORK/rotorsBase"
 cp -r "$C" "$WORK/rotorsBase"
 tighten "$C" 0.0002 5
 sed -i 's/^simulationType.*/simulationType laminar;/' "$C/constant/turbulenceProperties"
-run "$C" overInterDyMFoam
+# One thread: v2412's moving-wall velocity of a rotor at rest is round-off
+# (face::centre of the old points), and the solvers' threaded sums of it
+# can tip the result by 1e-5 (with 4 threads; 1 to 3 match to 1e-10).
+OMP_NUM_THREADS=1 run "$C" overInterDyMFoam
 check "$C" 0.001 alpha.water U p_rgh p cellTypes
 
 # The same decomposed (2 processors, the cut through both rotors), against
@@ -902,12 +921,56 @@ TUT=$WORK
 prep "$C" boxTut
 TUT=$TUTSAVE
 tighten "$C" 0.001 5
+rm -rf "$WORK/movingBoxBase"
+cp -r "$C" "$WORK/movingBoxBase"
 run "$C" overBuoyantPimpleDyMFoam
 check "$C" 0.005 U p_rgh T cellTypes
 # v2412 interpolates rho*U at the acceptors before correctRhoUf. Faces between
 # an acceptor and a hole keep a 4e-8 round-off difference, so rhoUf has its
 # own tolerance (without the rule it is 5e-5 off).
 CHECK_NAME=movingBoxRhoUf CASE_TOL=1e-7 check "$C" 0.005 rhoUf
+
+# The same on 4 processors, the cuts through hole cells next to acceptors,
+# against the same v2412 results. v2412 keeps p_rgh's processor values from
+# its solve, and its field algebra carries them through p = p_rgh + rho*gh,
+# the closed-domain shift and p_rgh = p - rho*gh; rho = thermo.rho() gives
+# rho the thermo's. Without the first, the processor values miss the level
+# shifts and p drifts 3.6 Pa in 5 steps; without the second, the gravity
+# flux differs across the cuts. T is not compared: a limiter on the flat
+# initial field is decided by round-off there (v2412's own 4-processor run
+# is 8e-3 K off its serial one). Controls: VELA_OVERSET_HELD_PRESSURE=0 and
+# VELA_RHO_THERMO_HELD=1 must fail.
+if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    for leg in fixed heldPressure staleRho; do
+        D="$WORK/movingBoxParallel-$leg"
+        echo "== movingBox on 4 processors ($leg)"
+        rm -rf "$D"
+        cp -r "$WORK/movingBoxBase" "$D"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 4;' 'method hierarchical;' 'coeffs { n (2 2 1); order xyz; }' > "$D/system/decomposeParDict"
+        envs=()
+        [ $leg = heldPressure ] && envs=(VELA_OVERSET_HELD_PRESSURE=0)
+        [ $leg = staleRho ] && envs=(VELA_RHO_THERMO_HELD=1)
+        (cd "$D" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            env "${envs[@]}" OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { echo "decomposed vela failed in $D"; tail -20 "$D"/log.*; exit 1; }
+        if [ $leg = fixed ]; then
+            CHECK_NAME=movingBox CASE_TOL=1e-7 check "$D" 0.005 U p_rgh cellTypes
+        else
+            mkdir -p "$WORK/ref/movingBox/0.005"
+            for f in U p_rgh; do gunzip -c "$REF/movingBox/$f.gz" > "$WORK/ref/movingBox/0.005/$f"; done
+            if python3 "$COMPARE" "$D/0.005" "$WORK/ref/movingBox/0.005" 1e-7 U p_rgh > "$D/log.compare" 2>&1; then
+                echo "  must-fail control ($leg): PASSED, so the gate cannot see it"
+                FAILED=1
+            else
+                echo "  must-fail control ($leg): detected (as required)"
+            fi
+        fi
+    done
+fi
 
 # ---- must-fail control: a faster first rotor
 if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
@@ -925,7 +988,7 @@ m = re.search(r"omega\s+([-0-9.eE+]+)\s*;", s)
 s = s[:m.start(1)] + repr(float(m.group(1)) * 1.001) + s[m.end(1):]
 open(p, "w").write(s)
 EOF
-    run "$C" overInterDyMFoam
+    OMP_NUM_THREADS=1 run "$C" overInterDyMFoam
     mkdir -p "$WORK/ref/twoRotorsInterFast/0.001"
     cp "$WORK/ref/twoRotorsInter/0.001/"* "$WORK/ref/twoRotorsInterFast/0.001/"
     if python3 "$COMPARE" "$C/0.001" "$WORK/ref/twoRotorsInterFast/0.001" "$TOL" alpha.water U p_rgh > /dev/null; then

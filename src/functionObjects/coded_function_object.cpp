@@ -174,7 +174,7 @@ CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io:
         io::notices().ignored(dict, "code", "OpenFOAM v1912's coded function object does not run `code`");
     if (src.codeData.empty() && src.codeRead.empty() && src.codeExecute.empty() && src.codeWrite.empty() &&
         src.codeEnd.empty()) {
-        host.log() << "--> FOAM Warning : function object " << name_
+        host.log() << io::foamWarningHead() << "function object " << name_
                    << ": No critical \"code\" prefixed keywords found.\n";
     }
     libName_ = src.name;
@@ -229,6 +229,7 @@ void CodedFunctionObject::updateGeometry() {
     patchTypes_.clear();
     patchStart_.clear();
     patchSize_.clear();
+    patchFaceStart_.clear();
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& fp = patches[i];
         const Patch& pp = mesh.patches[i];
@@ -249,6 +250,7 @@ void CodedFunctionObject::updateGeometry() {
         patchTypes_.push_back(fp.type);
         patchStart_.push_back(off);
         patchSize_.push_back(n);
+        patchFaceStart_.push_back(static_cast<long>(pp.start));
     }
     zoneNames_.clear();
     zoneStart_.assign(1, 0);
@@ -735,6 +737,7 @@ void CodedFunctionObject::call(int kind) {
     c.patchTypes = types.data();
     c.patchStart = patchStart_.data();
     c.patchSize = patchSize_.data();
+    c.patchFaceStart = patchFaceStart_.data();
     c.lookupField = &CodedFunctionObject::lookupField;
     c.writeField = &CodedFunctionObject::writeFieldCb;
     c.storeField = &CodedFunctionObject::storeFieldCb;
@@ -784,7 +787,9 @@ void CodedFunctionObject::call(int kind) {
     c.writePrecision = host_.caseRef().control().writePrecision;
     c.g = g_.empty() ? nullptr : g_.data();
     c.writeTime = host_.writeTime() ? 1 : 0;
-    if (io::foundationDialect()) c.infoPrecision = host_.caseRef().control().writePrecision;
+    // Info prints with writePrecision digits (Time::readDict sets Sout's
+    // precision, every OpenFOAM version).
+    c.infoPrecision = host_.caseRef().control().writePrecision;
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {
         fv::coded::run(entry_, c, "function object " + name_ + " (" + what[kind] + ")", host_.time(), host_.deltaT(),

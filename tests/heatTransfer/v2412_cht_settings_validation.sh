@@ -29,8 +29,17 @@
 # Three steps of 1 s; T (from 300 K), U, p_rgh, k, epsilon and the shell
 # temperature must agree within 1e-7 (they agree to 2e-8).
 #
+# solidRelax (smrhFrozen without frozenFlow, the solids' fvSolution with
+# relaxationFactors { equations { h 0.7; } }): v2412's chtMultiRegionFoam
+# relaxes a solid's energy equation before it marks the final outer
+# corrector (solveSolid.H), so the solid takes the factor of h, never of
+# hFinal, even with one outer corrector. VelaCFD took v1912's order (an
+# unrelaxed final corrector): heater T 39% of its rise off after 50 steps.
+# Same comparison as smrhFrozen, temperatures also passing within 1e-12 K
+# (leftSolid and rightSolid barely warm up).
+#
 # Must-fail controls: bottomAir without frozenFlow; the shell case with
-# one outer corrector.
+# one outer corrector; solidRelax with factor 1.
 # Determinism: a second run writes identical bytes.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored results.
@@ -57,10 +66,24 @@ fresh() {  # <dir> <case>
     tar xzf "$DATA/$2.tar.gz" -C "$1"
 }
 
+# solidRelax <dir> <factor>: the smrhFrozen case set up for stage solidRelax.
+solidRelax() {
+    fresh "$1" smrhFrozen
+    sed -i '/frozenFlow/d' "$1/system/bottomAir/fvSolution"
+    local r
+    for r in heater leftSolid rightSolid; do
+        printf '\nrelaxationFactors\n{\n    equations\n    {\n        h               %s;\n    }\n}\n' "$2" \
+            >> "$1/system/$r/fvSolution"
+    done
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     c="$WORK/ref-smrhFrozen"
     fresh "$c" smrhFrozen
     (cd "$c" && chtMultiRegionFoam > log.run 2>&1)
+    x="$WORK/ref-solidRelax"
+    solidRelax "$x" 0.7
+    (cd "$x" && chtMultiRegionFoam > log.run 2>&1)
     s="$WORK/ref-shell"
     fresh "$s" shell
     (cd "$s" && buoyantPimpleFoam > log.run 2>&1)
@@ -69,6 +92,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$DATA/ref/smrhFrozen/$r"
         for f in T U p_rgh; do
             [ -f "$c/0.05/$r/$f" ] && gzip -9nc "$c/0.05/$r/$f" > "$DATA/ref/smrhFrozen/$r/$f.gz"
+        done
+    done
+    for r in $REGIONS; do
+        mkdir -p "$DATA/ref/solidRelax/$r"
+        for f in T U p_rgh; do
+            [ -f "$x/0.05/$r/$f" ] && gzip -9nc "$x/0.05/$r/$f" > "$DATA/ref/solidRelax/$r/$f.gz"
         done
     done
     mkdir -p "$DATA/ref/shell/finite-area"
@@ -88,14 +117,14 @@ run() {
     (cd "$1" && "$VELA" -strict > log.vela 2>&1) || { tail -20 "$1/log.vela" 2>/dev/null; return 1; }
 }
 
-compareFrozen() {
-    local ok=0 r
+compareFrozen() {  # <dir> [stage] [extra compare_fields options]
+    local ok=0 r st=${2:-smrhFrozen}
     for r in $REGIONS; do
         echo "  $r:"
-        if [ -f "$WORK/ref/smrhFrozen/$r/U" ]; then
-            python3 "$FIELDS" "$1/0.05/$r" "$WORK/ref/smrhFrozen/$r" 1e-7 T@300 U p_rgh || ok=1
+        if [ -f "$WORK/ref/$st/$r/U" ]; then
+            python3 "$FIELDS" ${3:-} "$1/0.05/$r" "$WORK/ref/$st/$r" 1e-7 T@300 U p_rgh || ok=1
         else
-            python3 "$FIELDS" "$1/0.05/$r" "$WORK/ref/smrhFrozen/$r" 1e-7 T@300 || ok=1
+            python3 "$FIELDS" ${3:-} "$1/0.05/$r" "$WORK/ref/$st/$r" 1e-7 T@300 || ok=1
         fi
     done
     return $ok
@@ -114,6 +143,12 @@ c="$WORK/smrhFrozen"
 fresh "$c" smrhFrozen
 run "$c"
 compareFrozen "$c" || { echo "FAILED"; fail=1; }
+
+echo "== snappyMultiRegionHeater with relaxed solid energy equations (h 0.7), against stored OpenFOAM v2412 results"
+x="$WORK/solidRelax"
+solidRelax "$x" 0.7
+run "$x"
+compareFrozen "$x" solidRelax "--abs 1e-12" || { echo "FAILED"; fail=1; }
 
 echo "== hotRoomWithThermalShell, 3 outer correctors, linearUpwind energy, against stored OpenFOAM v2412 results"
 s="$WORK/shell"
@@ -146,6 +181,18 @@ elif compareFrozen "$ctl" > "$ctl/compare.log" 2>&1; then
     fail=1
 else
     echo "  must-fail control (bottomAir without frozenFlow): fails as required"
+fi
+ctl="$WORK/control-solidRelax"
+solidRelax "$ctl" 1
+if ! run "$ctl"; then
+    echo "must-fail control: the run failed"
+    fail=1
+elif compareFrozen "$ctl" solidRelax "--abs 1e-12" > "$ctl/compare.log" 2>&1; then
+    cat "$ctl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see it"
+    fail=1
+else
+    echo "  must-fail control (solidRelax with factor 1): fails as required"
 fi
 ctl="$WORK/control-shell"
 fresh "$ctl" shell

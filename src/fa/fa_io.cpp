@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "vela/fv/fv_dicts.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
@@ -161,12 +162,14 @@ AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, 
             pf.value = pif();
         } else if (pd.type == "inletOutlet") {
             pf.kind = BcKind::InletOutlet;
-            pf.phiName = pd.dict.getOrDefault<std::string>("phi", "phi");
+            // (v2606 inletOutletFaPatchField: phi defaults to phis.)
+            const std::string phiDefault = io::esiVersion() >= 2606 ? "phis" : "phi";
+            pf.phiName = pd.dict.getOrDefault<std::string>("phi", phiDefault);
             pf.refValue = entry("inletValue");
             pf.value = pd.dict.found("value") ? entry("value") : pf.refValue;
             pf.refGrad.assign(n, zeroValue<T>());
             pf.valueFraction.assign(n, 0.0);
-            if (pf.phiName != "phi") pf.writeDict.setText("phi", pf.phiName);
+            if (pf.phiName != phiDefault) pf.writeDict.setText("phi", pf.phiName);
             pf.writeDict.set("inletValue", pd.dict.lookupStream("inletValue"));
         } else if (pd.type == "mixed") {
             pf.kind = BcKind::Mixed;
@@ -343,5 +346,23 @@ template io::FieldData volFieldFromArea<double>(const PolyMesh&, const FaMesh&, 
                                                 const io::DimensionSet&, const std::vector<double>&);
 template io::FieldData volFieldFromArea<P3>(const PolyMesh&, const FaMesh&, const std::string&, const io::DimensionSet&,
                                             const std::vector<P3>&);
+
+// v2606's suffix hint (regionFaModel and fa::option `suffixing`, looked up in
+// <model>Coeffs, then in the dictionary): a switch that is false names the
+// fields without a suffix, a true one or "default" with "_<region>", any
+// other word is the suffix itself. Without the entry: no suffix.
+std::string suffixHint(const io::Dictionary& dict, const std::string& coeffsName, const std::string& region) {
+    std::string hint;
+    const io::Dictionary* coeffs = dict.findDict(coeffsName);
+    if (coeffs && coeffs->found("suffixing"))
+        hint = coeffs->get<std::string>("suffixing");
+    else if (dict.found("suffixing"))
+        hint = dict.get<std::string>("suffixing");
+    else
+        return "";
+    bool on = false;
+    if (hint == "0" || hint == "1" || io::parseSwitch(hint, on)) return (on || hint == "1") ? "_" + region : "";
+    return hint == "default" ? "_" + region : hint;
+}
 
 }  // namespace vela::fa

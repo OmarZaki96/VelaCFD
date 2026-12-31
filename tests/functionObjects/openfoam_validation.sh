@@ -219,6 +219,11 @@ setFunctions "$c" '
     addpk { type add; libs ("libfieldFunctionObjects.so"); fields (p k); writeControl writeTime; }
     subpk { type subtract; libs ("libfieldFunctionObjects.so"); fields (p k); result pmk; writeControl writeTime; }
     turb { type turbulenceFields; libs ("libfieldFunctionObjects.so"); fields (k epsilon omega nuTilda nut nuEff R devReff L I); writeControl writeTime; }
+    setsR { type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat raw; fields (p turbulenceProperties:R U turbulenceProperties:devReff); sets ( lR { type uniform; axis x; start (0.001 0.0101 0); end (0.25 0.0101 0); nPoints 23; } ); }
+    setsRc { type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cell; setFormat raw; fields (turbulenceProperties:devReff); sets ( lRc { type face; axis y; start (0.1 -0.03 0); end (0.1 0.03 0); } ); }
+    setsRf { type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPointFace; setFormat raw; fields (turbulenceProperties:R k); sets ( lRf { type face; axis y; start (0.15 -0.03 0); end (0.15 0.03 0); } ); }
+    probesNone { type probes; libs ("libsampling.so"); fields (p U); probeLocations (); }
+    probesLate { type probes; libs ("libsampling.so"); fields (p U); probeLocations ((0.05 0.01 0)); timeStart 1000; }
     vfvAvg { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation volAverage; fields (p U k mag(U)); writeFields false; }
     vfvMax { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation max; fields (p U); writeFields false; }
     vfvInt { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation volIntegrate; fields (k mag(U)); writeFields false; scaleFactor 3; }
@@ -382,6 +387,15 @@ setFunctions "$c" '
             cpFace { type face; axis xyz; start (0.1 -0.02 0.0002); end (0.1 0.02 0.0002); }
             cpBoth { type midPointAndFace; axis x; start (-0.01 0.011 -0.0001); end (0.05 0.011 -0.0001); }
             cpCloud { type cloud; axis xyz; points ((0.02 0.001 0.0003) (0.12 -0.005 -0.0002) (0.25 0.01 0) (-0.02 0.02 0.0004)); }
+        );
+    }
+    sets3
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPointFace; setFormat raw; fields (p U);
+        sets
+        (
+            cpfUniform { type uniform; axis distance; start (0.01 -0.02 0.0001); end (0.01 0.02 0.0001); nPoints 9; }
+            cpfCloud { type cloud; axis xyz; points ((0.02 0.001 0.0003) (0.12 -0.005 -0.0002) (0.25 0.01 0) (-0.02 0.02 0.0004) (0.0611 0.0123 0)); }
         );
     }
     streamlines

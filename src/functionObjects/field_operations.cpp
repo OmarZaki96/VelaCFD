@@ -19,17 +19,35 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/foam_eigen.hpp"
+#include "vela/functionObjects/local_consistency.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/models/des.hpp"
+#include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::functionObjects {
+// OpenFOAM 13/14's protected division of the coefficient of variation: a/b
+// unless that overflows, else +-max/10 (the sign of zero counts as +).
+inline double foundationProtectedDivide(double a, double b) {
+    const double vGreat = std::numeric_limits<double>::max() / 10;
+    if (std::abs(a) / vGreat < std::abs(b)) return a / b;
+    return (a >= 0 ? 1.0 : -1.0) * (b >= 0 ? 1.0 : -1.0) * vGreat;
+}
+
+
+namespace {
+
+// The field is the host's flux (a standalone postProcess may have none).
+bool isFlux(const Host& host, const std::string& name) { return host.hasPhi() && name == host.phi().name(); }
+
+}  // namespace
 
 namespace {
 
@@ -53,8 +71,8 @@ VELA_HD scalar tensorMiddleEigenvalue(const scalar t[3][3]) {
     return l[1];
 }
 
-// flowType (|D| - |W|) / (|D| + |W|) of D = symm(G), W = skew(G) (0 where
-// both vanish), and the Lamb vector (curl U) ^ U, from G = grad U.
+// flowType (|D| - |W|) / (|D| + |W| + SMALL) of D = symm(G), W = skew(G), and the Lamb vector (curl U) ^ U, from G =
+// grad U.
 void flowType(label n, const Tensor* G, scalar* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
@@ -63,10 +81,13 @@ void flowType(label n, const Tensor* G, scalar* out) {
                          syz = scalar(0.5) * (g.yz + g.zy);
             const scalar wxy = scalar(0.5) * (g.xy - g.yx), wxz = scalar(0.5) * (g.xz - g.zx),
                          wyz = scalar(0.5) * (g.yz - g.zy);
-            const scalar mD = sqrt(g.xx * g.xx + g.yy * g.yy + g.zz * g.zz + 2 * (sxy * sxy + sxz * sxz + syz * syz));
-            const scalar mW = sqrt(2 * (wxy * wxy + wxz * wxz + wyz * wyz));
-            const scalar d = mD + mW;
-            out[i] = d > 0 ? (mD - mW) / d : scalar(0);
+            // OpenFOAM's magSqr(symmTensor) and magSqr(tensor) term order.
+            const scalar mD =
+                sqrt(g.xx * g.xx + 2 * (sxy * sxy) + 2 * (sxz * sxz) + g.yy * g.yy + 2 * (syz * syz) + g.zz * g.zz);
+            const scalar mW = sqrt(wxy * wxy + wxz * wxz + wxy * wxy + wyz * wyz + wxz * wxz + wyz * wyz);
+            // SMALL: 1e-15 in double, 1e-6 in single precision.
+            const scalar small = sizeof(scalar) == 8 ? scalar(1.0e-15) : scalar(1.0e-6);
+            out[i] = (mD - mW) / (mD + mW + small);
         });
 }
 
@@ -118,7 +139,9 @@ void totalPressure(label n, const scalar* rho, scalar rr, const scalar* p, const
         });
 }
 
-void lambda2(label n, const Tensor* G, scalar* out) {
+// v1912: -(middle eigenvalue) of S&S + W&W; v2412: +(middle eigenvalue)
+// of symm(S&S + W&W), with the symmTensor eigenvalue roots.
+void lambda2(label n, const Tensor* G, bool v2412, scalar* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const Tensor g = G[i];
@@ -138,7 +161,16 @@ void lambda2(label n, const Tensor* G, scalar* out) {
                     m[a][b] = ss + ww;
                 }
             }
-            out[i] = -tensorMiddleEigenvalue(m);
+            if (v2412) {
+                scalar ms[3][3], l[3];
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) ms[a][b] = scalar(0.5) * (m[a][b] + m[b][a]);
+                // (eigenValues(symmTensor): the diagonal below ROOTSMALL 3e-8)
+                foamEigen::eigenValuesSymm2412(ms, l);
+                out[i] = l[1];
+            } else {
+                out[i] = -tensorMiddleEigenvalue(m);
+            }
         });
 }
 
@@ -349,7 +381,7 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
                 "result", std::string(toCartesian_ ? "cartesian" : "cylindrical") + "(" + fields_[0] + ")");
             break;
     }
-    if (kind == Kind::div && fields_[0] != host.phi().name()) {
+    if (kind == Kind::div && !isFlux(host, fields_[0])) {
         // v1912 div: the flux, or a volVectorField with the divSchemes entry
         // div(<field>) (Gauss linear: Sf & the linear face values). The
         // field may come from an earlier function object, so it is looked
@@ -439,7 +471,7 @@ void FieldOperation::execute() {
             case Kind::grad:
                 if (scalarField(fields_[0])) {
                     vectorResult(resultName_, perLength(dimensionsOf(fields_[0]), 1), "extrapolatedCalculated");
-                } else if (fields_[0] == host_.phi().name() || host_.findSurfaceField(fields_[0])) {
+                } else if (isFlux(host_, fields_[0]) || host_.findSurfaceField(fields_[0])) {
                     // A face field (v2412 grad: fvc::grad of a
                     // surfaceScalarField), such as the flux.
                     vectorResult(resultName_, perLength(dimensionsOf(fields_[0]), 1), "extrapolatedCalculated");
@@ -455,7 +487,12 @@ void FieldOperation::execute() {
                 }
                 break;
             case Kind::div:
-                scalarResult(resultName_, perLength(dimensionsOf(fields_[0]), 3), "extrapolatedCalculated");
+                // A face flux carries the face area (L^3 per volume); a vol field
+                // is divided by a length.
+                scalarResult(resultName_,
+                             perLength(dimensionsOf(fields_[0]),
+                                       fields_[0] == host_.phi().name() || host_.findSurfaceField(fields_[0]) ? 3 : 1),
+                             "extrapolatedCalculated");
                 break;
             case Kind::Lambda2:
                 scalarResult(resultName_, solvers::dimensions(0, 0, -2), "calculated");
@@ -602,7 +639,7 @@ void FieldOperation::execute() {
         case Kind::grad: {
             if (gradOfFace_) {
                 const fv::surfaceScalarField* sf =
-                    fields_[0] == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(fields_[0]);
+                    isFlux(host_, fields_[0]) ? &host_.phi() : host_.findSurfaceField(fields_[0]);
                 if (!sf)
                     throw std::runtime_error("function object " + name_ + ": face field " + fields_[0] + " not found");
                 fv::volVectorField& r = *results_[0].v;
@@ -622,10 +659,10 @@ void FieldOperation::execute() {
             break;
         }
         case Kind::div: {
-            const fv::volVectorField* vf = fields_[0] == host_.phi().name() ? nullptr : vectorField(fields_[0]);
-            if (fields_[0] != host_.phi().name() && !vf) {
+            const fv::volVectorField* vf = isFlux(host_, fields_[0]) ? nullptr : vectorField(fields_[0]);
+            if (!isFlux(host_, fields_[0]) && !vf) {
                 throw std::runtime_error("function object " + name_ + ": div of " + fields_[0] + " (the flux " +
-                                         host_.phi().name() + " and vector fields only here)");
+                                         (host_.hasPhi() ? host_.phi().name() : std::string("phi")) + " and vector fields only here)");
             }
             const auto d = vf ? fv::fvc::div(fv::fvc::flux(*vf)) : fv::fvc::div(host_.phi());
             fv::volScalarField& r = *results_[0].s;
@@ -636,14 +673,18 @@ void FieldOperation::execute() {
         case Kind::Lambda2: {
             const fv::volVectorField& U = host_.U();
             const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
-            lambda2(G.internal().size(), G.internal().data(), results_[0].s->internal().data());
-            lambda2(G.boundary().size(), G.boundary().data(), results_[0].s->boundary().data());
+            const bool v2412 = io::v2412Dialect() && !io::foundationDialect();
+            lambda2(G.internal().size(), G.internal().data(), v2412, results_[0].s->internal().data());
+            lambda2(G.boundary().size(), G.boundary().data(), v2412, results_[0].s->boundary().data());
             break;
         }
         case Kind::flowType:
         case Kind::lambVector: {
             const fv::volVectorField& U = host_.U();
-            const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+            // flowType is fvc::grad(U); LambVector is fvc::curl(U)^U, whose
+            // gradient takes the "curl(U)" scheme.
+            const auto G = fv::fvc::grad(
+                U, host_.schemes().grad((kind_ == Kind::flowType ? "grad(" : "curl(") + U.name() + ")"));
             if (kind_ == Kind::flowType) {
                 flowType(G.internal().size(), G.internal().data(), results_[0].s->internal().data());
                 flowType(G.boundary().size(), G.boundary().data(), results_[0].s->boundary().data());
@@ -701,6 +742,28 @@ void FieldOperation::execute() {
             break;
         }
     }
+    // Results of field functions (not components, grad, div, cylindrical
+    // and the cell centres/volumes, whose patch values are their own).
+    switch (kind_) {
+        case Kind::mag:
+        case Kind::magSqr:
+        case Kind::add:
+        case Kind::subtract:
+        case Kind::Lambda2:
+        case Kind::flowType:
+        case Kind::lambVector:
+        case Kind::MachNo:
+        case Kind::log:
+        case Kind::pow:
+        case Kind::derivedFields:
+            for (Result& r : results_) {
+                if (r.s) correctLocalCoupled(*r.s);
+                if (r.v) correctLocalCoupled(*r.v);
+            }
+            break;
+        default:
+            break;
+    }
 }
 
 void FieldOperation::write() {
@@ -739,6 +802,25 @@ void FieldOperation::write() {
 
 // ============================================================== turbulenceFields
 
+namespace {
+// The constant and the filter width of epsilon() = Ce k^1.5/delta in the LES
+// models of v2412 and v2606 that have a k field (LESModel::epsilon()).
+struct LesEpsilon {
+    explicit LesEpsilon(const models::IncompressibleMomentumTransport& m) {
+        if (!io::v2412Dialect()) return;
+        if (const auto* des = dynamic_cast<const models::KOmegaSSTDES*>(&m))
+            Ce = static_cast<double>(des->epsilonCe());
+        else if (dynamic_cast<const models::KEqn*>(&m) || dynamic_cast<const models::DynamicKEqn*>(&m))
+            Ce = static_cast<double>(static_cast<const models::LESEddyViscosity&>(m).epsilonCe());
+        else
+            return;
+        delta = m.lesDeltaField("delta");
+    }
+    double Ce = 0;
+    const Array<scalar>* delta = nullptr;
+};
+}  // namespace
+
 TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     static const std::map<std::string, std::array<double, 3>> dims = {
@@ -751,6 +833,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
     const bool sa = dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
     const bool saEstimates = io::v2412Dialect() && sa;
     const bool hasK = sa || model.findField("k") != nullptr;
+    const bool les = LesEpsilon(model).delta != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
     // OpenFOAM reads a single `field` before `fields` (v1912 and v2412).
     const std::vector<std::string> names = dict.found("field")
@@ -783,7 +866,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
             continue;
         }
         if ((needsK && !hasK) ||
-            ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps && !hasOmega && !sa)) {
+            ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps && !hasOmega && !sa && !les)) {
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "turbulenceFields: " + f + " needs a k-epsilon or k-omega model");
             continue;
@@ -799,6 +882,8 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
             // Calculated fields, as the model's estimates (R takes k's types).
         } else if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
             it.typesOf = f;
+        } else if (les && f != "R") {
+            // calculated
         } else if (f == "omega" || f == "nuTilda") {
             it.typesOf = hasEps ? "epsilon" : "omega";
         } else if (f == "epsilon") {
@@ -831,6 +916,20 @@ void TurbulenceFields::execute() {
     values(model.findField("omega"), omega[0], omega[1]);
     values(model.findField("nut"), nut[0], nut[1]);
     values(&model.nuEff(), nuEff[0], nuEff[1]);
+    if (const LesEpsilon les(model); les.delta) {
+        // epsilon() from the filter width, which is SMALL on boundary faces;
+        // omega() is the model's own or epsilon()/(betaStar (k + SMALL)).
+        constexpr double small = 1e-15;
+        const std::vector<scalar> d = les.delta->toHost();
+        for (int w = 0; w < 2; ++w) {
+            const std::size_t n = k[w].size();
+            eps[w].resize(n);
+            for (std::size_t i = 0; i < n; ++i)
+                eps[w][i] = les.Ce * std::pow(k[w][i], 1.5) / (w == 0 ? static_cast<double>(d[i]) : small);
+            if (omega[w].empty())
+                for (std::size_t i = 0; i < n; ++i) omega[w].push_back(eps[w][i] / (Cmu * (k[w][i] + small)));
+        }
+    }
     // Fields a model does not have are zero, as OpenFOAM's (laminar
     // models' nut; the other fields of models without them are refused or
     // ignored above).
@@ -893,9 +992,15 @@ void TurbulenceFields::execute() {
             eps[w].assign(nut[w].size(), 0.0);
         }
     }
+    // The model's epsilon(): betaStar (or Cmu) k omega. v1912 takes omega back
+    // from it with 0.09.
+    const auto* kOmega = dynamic_cast<const models::KOmegaSST*>(&model);
+    const double betaStar = kOmega ? static_cast<double>(kOmega->epsilonCoeff()) : Cmu;
     for (int w = 0; w < 2; ++w) {
         if (eps[w].empty() && !omega[w].empty()) {
-            for (std::size_t i = 0; i < omega[w].size(); ++i) eps[w].push_back(Cmu * k[w][i] * omega[w][i]);
+            for (std::size_t i = 0; i < omega[w].size(); ++i) eps[w].push_back(betaStar * k[w][i] * omega[w][i]);
+            if (betaStar != Cmu && !io::foundationDialect())
+                for (std::size_t i = 0; i < omega[w].size(); ++i) omega[w][i] = div(eps[w][i], Cmu * k[w][i]);
         }
         if (omega[w].empty() && !eps[w].empty()) {
             for (std::size_t i = 0; i < eps[w].size(); ++i) omega[w].push_back(div(eps[w][i], Cmu * k[w][i]));
@@ -1246,7 +1351,10 @@ void VolFieldValue::writeRegionFields() const {
 
 void VolFieldValue::write() {
     if (writeFields_) writeRegionFields();
-    if (operation_ == "none") return;
+    // v1912 and OpenFOAM 13 write nothing for operation none; v2412 writes
+    // the header and a row of times without values.
+    const bool none = operation_ == "none";
+    if (none && (!io::v2412Dialect() || io::foundationDialect())) return;
     // The Foundation's writeFile makes the file at the first write, in that
     // time's directory; a write that finds none of the fields (say, at the
     // start time, before the solver makes them) writes nothing.
@@ -1294,6 +1402,11 @@ void VolFieldValue::write() {
             continue;
         }
         Out o{operation_ + "(" + f + ")", f, n, {0, 0, 0}};
+        if (none) {
+            o.n = 0;
+            outs.push_back(o);
+            continue;
+        }
         if (io::foundationDialect() && (magOp || (n == 1 && (operation_ == "min" || operation_ == "max")))) {
             const bool mn = operation_ == "min" || operation_ == "minMag";
             auto value = [&](label i) {
@@ -1381,7 +1494,8 @@ void VolFieldValue::write() {
                 double s2 = 0;
                 for (label i : cells_) s2 += V[static_cast<std::size_t>(i)] * (at(i) - r) * (at(i) - r);
                 s2 = parallel::sum(static_cast<scalar>(s2));
-                r = std::sqrt(s2 / den) / (r + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
+                r = io::foundationDialect() ? foundationProtectedDivide(std::sqrt(s2 / den), r)
+                                            : std::sqrt(s2 / den) / (r + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
             }
             o.v[c] = r * scaleFactor_;
         }
@@ -1423,6 +1537,7 @@ void VolFieldValue::write() {
         file.time(host_.timeName());
     }
     for (const auto& o : outs) {
+        if (o.n == 0) continue;  // v2412 operation none: the time only
         if (o.n == 1) {
             file << o.v[0];
         } else {
@@ -1551,7 +1666,7 @@ void FieldExpression13::execute() {
         }
         case Kind::reconstruct: {
             const std::string& f = fields_[0];
-            const fv::surfaceScalarField* sf = f == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(f);
+            const fv::surfaceScalarField* sf = isFlux(host_, f) ? &host_.phi() : host_.findSurfaceField(f);
             if (!sf)
                 throw std::runtime_error("function object " + name_ + ": " + f + " is not a face field of this run");
             fv::volVectorField r = fv::fvc::reconstruct(*sf);
@@ -1658,7 +1773,7 @@ void FieldExpression13::execute() {
                     }
                     return out;
                 };
-                field.internal().assign(pack(r.in));
+                field.setInternal(pack(r.in));
                 field.boundary().assign(pack(r.bd));
             };
             if (r.nc == 1) {

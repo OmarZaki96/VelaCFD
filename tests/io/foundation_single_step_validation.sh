@@ -16,6 +16,8 @@
 # Species and enthalpy are convected with upwind: limited multivariate
 # schemes react to round-off-sized mass fractions that the linear solvers
 # leave differently.
+# The fire again with OpenFOAM 14's name for the absorption model,
+# greyMeanReaction (its coefficients in a dictionary of that name).
 # Must-fail control: the same case with C 4 instead of 5 in the combustion
 # model.
 #
@@ -242,6 +244,20 @@ if python3 "$FIELDS" "$WORK/fire/$END" "$r" "$TOL" $NAMES; then
     echo "PASS methane slot fire"
 else
     echo "FAIL methane slot fire"; fail=1
+fi
+
+# OpenFOAM 14's name for the absorption model (greyMeanReaction, its
+# coefficients in a dictionary of that name): the same results.
+setUp "$WORK/renamed" 5
+sed -i 's/^absorptionEmissionModel greyMeanCombustion;/absorptionEmissionModel greyMeanReaction;/; s/^greyMeanCombustionCoeffs$/greyMeanReaction/' \
+    "$WORK/renamed/constant/radiationProperties"
+grep -q '^greyMeanReaction$' "$WORK/renamed/constant/radiationProperties"
+runVela "$WORK/renamed"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/renamed/$END" "$r" "$TOL" $NAMES; then
+    echo "PASS methane slot fire, OpenFOAM 14 greyMeanReaction name"
+else
+    echo "FAIL methane slot fire, OpenFOAM 14 greyMeanReaction name"; fail=1
 fi
 
 setUp "$WORK/control" 4

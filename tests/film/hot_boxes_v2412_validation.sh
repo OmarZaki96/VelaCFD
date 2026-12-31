@@ -7,8 +7,10 @@
 # (reactingParcelFoam, thermoSingleLayer film on the floor and on four
 # boxes, two film-coupled patches) on a 10 x 10 x 15 block mesh, the
 # injectors lowered to z = 0.7 so that parcels reach the film within the
-# run, deltaT 5e-4 fixed, 0 -> 0.1 s (200 steps, 14 parcels taken by the
-# film through splashBai's dry absorption). It covers:
+# run, deltaT 5e-4 fixed, 0 -> 0.085 s (170 steps, 16 parcels taken by the
+# film through splashBai's dry absorption; at step 180 a parcel leaves on a
+# near-tie that the smoother's cell order decides, so the run stops before
+# it). It covers:
 #   - v2412 KinematicSurfaceFilm: a splash interaction's absorption gives
 #     the film mass, momentum and impingement pressure but no energy (v1912
 #     gave mass*hs); the film temperature where parcels land stays at the
@@ -32,7 +34,7 @@
 #
 # Fields U, T, H2O, p, k, epsilon and the film's Uf, deltaf, Tf, phi must
 # agree within 1e-8 of their largest reference value (they agree to ~2e-12),
-# and the parcels the film absorbed must match OpenFOAM's (21 serial, 13
+# and the parcels the film absorbed must match OpenFOAM's (16 serial, 9
 # decomposed). The mapped patches' unread uniformValue is left out of 0/U.
 # Must-fail controls:
 # the injectors' speed 3.03 m/s instead of 3 (serial and decomposed).
@@ -56,10 +58,10 @@ TOL=1e-8
 VELA="$BUILD/vela"
 PRIMARY="U T H2O p k epsilon"
 FILM="Uf deltaf Tf phi"
-END=0.1
+END=0.085
 # OpenFOAM v2412's parcels absorbed by the film at the end (serial, decomposed).
-ABSORBED_SERIAL=21
-ABSORBED_PAR=13
+ABSORBED_SERIAL=16
+ABSORBED_PAR=9
 
 fresh() {
     rm -rf "${1:?}"

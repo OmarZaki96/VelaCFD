@@ -7,6 +7,7 @@
 
 #include "fv/fv_test_util.hpp"
 #include "test_util.hpp"
+#include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
@@ -242,7 +243,24 @@ void testSymmetricSolverRefused() {
     CHECK(perf[0].finalResidual < tol(1e-12, 1e-6));
 }
 
+// From the v2412 overset rotatingSquare tutorial: both cells of a face have
+// magSqr(U) = 1, and the upwind cell's gradient projected on d cancels to
+// round-off, whose sign then picks limitedLinear's limiter (0 or 1). With each
+// product rounded on its own the device gets the host's (and OpenFOAM's)
+// value; a fused multiply-add gives -2.5e-17 and the other limiter.
+void testRoundedProjection() {
+    if (sizeof(scalar) != sizeof(double)) return;
+    const Vec3 d{-9.7354585577162298e-05, 0.0002302652485007212, 1.7347234759768071e-18};
+    const Vec3 g{-3682.6331105852269, -1556.9923062560522, 1.3234889800848457e-15};
+    Array<scalar> out(1);
+    Span<scalar> o = out.span();
+    parallel_for(1, VELA_LAMBDA(label) { o[0] = dotRounded(d, g); });
+    CHECK(out.toHost()[0] == scalar(2.2958874039497827e-33));
+    CHECK(dotRounded(d, g) == scalar(2.2958874039497827e-33));
+}
+
 void run() {
+    testRoundedProjection();
     testSymmetricSolverRefused();
     testConsistency();
     testBoundedness();

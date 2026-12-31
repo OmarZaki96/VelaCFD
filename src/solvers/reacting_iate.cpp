@@ -374,6 +374,7 @@ void TwoPhaseEulerSolver::correctIATEOf13(int i, bool finalIter) {
                 });
         }
     }
+    of13IateFieldSources(i, aav, rdA, rsA);
     const std::string n = k.name();
     // linearUpwind takes its gradient by the name it gives (linearUpwind
     // limited -> gradSchemes limited), else grad(kappai).
@@ -402,6 +403,97 @@ void TwoPhaseEulerSolver::correctIATEOf13(int i, bool finalIter) {
     if (relax > 0) M.relax(static_cast<scalar>(relax));
     logSolve(M.solve(linearSolver(finalIter ? n + "Final" : n)));
     iateDsm(i, *ph.dIate);
+}
+
+void TwoPhaseEulerSolver::of13IateFieldSources(int i, const scalar* aav, scalar* rdA, scalar* rsA) {
+    // + fvModels.source(alpha, rho, kappai)/(alphaAv rho): every phase
+    // change of this phase adds S sourceCoeff + Sp(S internalCoeff, kappai),
+    // with S the mass rate into the phase (-mDot for the first of the
+    // model's phases, +mDot for the second), by the type of the model's
+    // entry in the sources of kappai:
+    //   interfacialGrowthInterfacialCurvature  internalCoeff -pos0(S)/3,
+    //                                          sourceCoeff -neg(S) kappai/3
+    //   nucleationInterfacialCurvature         internalCoeff -1, sourceCoeff
+    //                                          6/d (wallBoiling's d: the
+    //                                          mDot-weighted departure
+    //                                          diameters of the cell's boiling
+    //                                          faces, or the phase's d where
+    //                                          the cell has no rate)
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells();
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    bool any = false;
+    for (const Of13PhaseChange& pc : of13Pc_) any = any || pc.p1 == i || pc.p2 == i;
+    if (!any) return;
+    const io::Dictionary* srcs = ph.kappaiData.extra.findDict("sources");
+    Array<scalar> D, S;
+    zeroedArrayS(D, nc);
+    zeroedArrayS(S, nc);
+    scalar* dd = D.data();
+    scalar* ss = S.data();
+    const scalar* kap = ph.kappai->internal().data();
+    const scalar* rho = ph.thermo->rhoField()->internal().data();
+    for (const Of13PhaseChange& pc : of13Pc_) {
+        if (pc.p1 != i && pc.p2 != i) continue;
+        const std::string where = startTimeName_ + "/" + ph.kappai->name() + ": sources/" + pc.name;
+        const io::Entry* e = srcs ? srcs->findEntry(pc.name) : nullptr;
+        if (!e || !e->isDict()) throw std::runtime_error(where + ": no source condition for fvModel " + pc.name);
+        const std::string type = e->dict().get<std::string>("type");
+        for (const io::Entry* x : e->dict().entries()) x->markUsed();
+        const scalar sign = pc.p1 == i ? scalar(-1) : scalar(1);
+        const scalar* md = pc.mDot.data();
+        if (type == "interfacialGrowthInterfacialCurvature") {
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar Sc = sign * md[c];
+                    const scalar V = v.m.V[c];
+                    const scalar ic = Sc >= 0 ? scalar(-1.0 / 3.0) : scalar(0);
+                    const scalar sc = Sc < 0 ? -kap[c] / scalar(3) : scalar(0);
+                    dd[c] += V * (Sc * ic);
+                    ss[c] += -(V * (Sc * sc));
+                });
+        } else if (type == "nucleationInterfacialCurvature") {
+            if (pc.kind != 2)
+                io::refuse("IATEsource", where + ": nucleationInterfacialCurvature is implemented for wallBoiling only");
+            Array<scalar> dn(nc);
+            scalar* dc = dn.data();
+            const scalar* dPh = ph.dIate->internal().data();
+            const scalar rootVSmall = scalar(1e-150);  // OpenFOAM sqrt(VSMALL)
+            parallel_for(
+                nc, VELA_LAMBDA(label c) { dc[c] = std::abs(md[c]) - rootVSmall < 0 ? dPh[c] : scalar(0); });
+            for (const Of13WallBoiling::WallPatch& w : pc.wb->patches) {
+                const label n = w.size, f0 = w.start;
+                const scalar* dDep = w.dDep.data();
+                const scalar* mf = w.mDot.data();
+                parallel_for(
+                    1, VELA_LAMBDA(label) {
+                        for (label f = 0; f < n; ++f) {
+                            const label c = v.m.owner[f0 + f];
+                            if (std::abs(md[c]) - rootVSmall < 0) continue;
+                            dc[c] += dDep[f] * mf[f] / md[c];
+                        }
+                    });
+            }
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar Sc = sign * md[c];
+                    const scalar V = v.m.V[c];
+                    dd[c] += V * -Sc;
+                    ss[c] += -(V * (Sc * (scalar(6) / dc[c])));
+                });
+        } else {
+            io::refuse("IATEsource", where + ": type " + type +
+                                         " is not implemented (interfacialGrowthInterfacialCurvature, "
+                                         "nucleationInterfacialCurvature)");
+        }
+    }
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar ar = aav[c] * rho[c];
+            rdA[c] += dd[c] / ar;
+            rsA[c] += ss[c] / ar;
+        });
 }
 
 }  // namespace vela::solvers

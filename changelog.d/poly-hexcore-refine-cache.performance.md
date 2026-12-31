@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh` refines faster: a cube left whole by a refinement pass keeps its tested level instead of being tested again. On a 5.3M-cell motorBike the refinement passes take 8 s instead of 20 s, with the same mesh.

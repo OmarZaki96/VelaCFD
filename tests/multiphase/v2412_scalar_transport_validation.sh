@@ -18,8 +18,10 @@
 # stored gzipped in tests/multiphase/data/v2412ScalarTransport (15 digits),
 # every linear solver converged to 1e-12; s, U and p_rgh to 1e-9 (they
 # agree to about 2e-13 with the stored v2412 reference; the 6e-8 in U that
-# the v1912 interFoam gates allow is against OpenFOAM v1912). Checks: the log names the v2412 forms; s of the same case with a
-# v1912 banner must FAIL against the reference.
+# the v1912 interFoam gates allow is against OpenFOAM v1912). Checks: the
+# log names the v2412 forms; the same case decomposed over 2 processors
+# matches too; s of the same case with a v1912 banner must FAIL against the
+# reference.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored references
 # (with FOAM_TUTORIALS pointing at the v1912 tutorials, the case CI runs).
@@ -187,5 +189,37 @@ for rel in v2412 v1912; do
         echo "  v1912 banner: the fields differ from the v2412 reference, as they should"
     fi
 done
+
+# Decomposed over 2 processors (simple 2 1 1), reconstructed: the same
+# fields to the same tolerances. (The phase form scales the source matrix
+# by alpha cell by cell; a decomposed field also holds its ghost cells,
+# which once ran past the matrix and corrupted the heap.)
+if command -v mpirun > /dev/null; then
+    c="$WORK/damBreak.v2412p"
+    makeCase "$c" v2412
+    cat > "$c/system/decomposeParDict" <<'DICT'
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      decomposeParDict;
+}
+numberOfSubdomains 2;
+method          simple;
+coeffs
+{
+    n           (2 1 1);
+}
+DICT
+    (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        timeout 900 mpirun --allow-run-as-root --oversubscribe -np 2 "$BUILD/vela" -parallel > log.vela 2>&1 &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+        { echo "decomposed run failed in $c"; tail -5 "$c/log.vela"; exit 1; }
+    t=$(endTime "$c")
+    echo "== the same case on 2 processors, reconstructed: fields at $t against OpenFOAM v2412"
+    python3 "$FIELDS" "$c/$t" "$ref" $TOL_S s || fail=1
+    python3 "$FIELDS" "$c/$t" "$ref" $TOL U p_rgh || fail=1
+fi
 
 [ $fail -eq 0 ] && echo "v2412 scalarTransport (phase): matches OpenFOAM v2412" || { echo "v2412 scalarTransport: FAILED"; exit 1; }

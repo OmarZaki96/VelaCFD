@@ -17,7 +17,7 @@
 // Point patches: the mesh patches and the extra point patches of
 // constant/polyMesh/pointMesh/boundary (v2412 meshPoint patches, as
 // surfaceMeshExtract -featureAngle writes them). Point conditions: slip,
-// fixedValue, uniformFixedValue, zeroGradient, calculated,
+// fixedValue, uniformFixedValue, solidBodyMotionDisplacement, zeroGradient, calculated,
 // surfaceSlipDisplacement (projectMode nearest onto a triSurfaceMesh) and
 // edgeSlipDisplacement (nearest point of an edgeMesh, the move clipped to
 // velocity*deltaT).
@@ -444,6 +444,23 @@ private:
         std::vector<Vec3> constraintDirs;  // meshPoint: the constraints' directions
         std::vector<Vec3> value;
         std::unique_ptr<fv::Function1<Vec3>> uniformValue;
+        // solidBodyMotionDisplacement: the motion of the patch's points0.
+        std::unique_ptr<fv::SolidBodyMotionFunction> sbmf;
+        bool fixed() const {
+            return type == "fixedValue" || type == "uniformFixedValue" || type == "solidBodyMotionDisplacement";
+        }
+        // The values of the time-dependent fixed conditions at time t.
+        void setValues(double t, const std::vector<Vec3>& points0) {
+            if (uniformValue) value.assign(points.size(), uniformValue->value(t));
+            if (sbmf) {
+                // transformPoints(SBMF.transformation(), localPoints0) - localPoints0
+                const fv::RigidTransform tr = sbmf->transformation(t);
+                for (std::size_t k = 0; k < points.size(); ++k) {
+                    const Vec3& x0 = points0[static_cast<std::size_t>(points[k])];
+                    value[k] = tr.apply(x0) - x0;
+                }
+            }
+        }
         std::unique_ptr<NearestSurface> surface;  // surfaceSlipDisplacement
         std::unique_ptr<NearestEdges> edges;      // edgeSlipDisplacement, pointAttraction
         bool attraction = false;                  // pointAttraction: the nearest edgeMesh point
@@ -708,6 +725,11 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
         } else if (pp.type == "uniformFixedValue") {
             pp.uniformValue = fv::Function1<Vec3>::New("uniformValue", d.dict);
             pp.value.assign(pp.points.size(), Vec3{0, 0, 0});
+        } else if (pp.type == "solidBodyMotionDisplacement") {
+            pp.sbmf = fv::SolidBodyMotionFunction::New(d.dict.get<std::string>("solidBodyMotionFunction"), d.dict,
+                                                       c.dataDir());
+            pp.value.assign(pp.points.size(), Vec3{0, 0, 0});
+            if (const io::Entry* v = d.dict.findEntry("value")) v->markUsed();
         } else if (pp.type == "surfaceSlipDisplacement") {
             const std::string where = path + "/" + pp.name;
             for (const char* k : {"frozenPointsZone", "scale", "wedgePlane"})
@@ -750,7 +772,8 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
         } else if (pp.type != "slip" && pp.type != "zeroGradient" && pp.type != "calculated") {
             io::refuse("dynamicMesh", path + ": point condition " + pp.type + " on " + pp.name +
                                           " with displacementPointSmoothing is not supported yet (slip, fixedValue, "
-                                          "uniformFixedValue, zeroGradient, calculated, surfaceSlipDisplacement, "
+                                          "uniformFixedValue, solidBodyMotionDisplacement, zeroGradient, calculated, "
+                                          "surfaceSlipDisplacement, "
                                           "edgeSlipDisplacement and pointAttraction are)");
         }
     }
@@ -795,7 +818,7 @@ bool PointSmoothingMotion::setPointDisplacement(const std::vector<Vec3>& d) {
     pd_ = d;
     // operator==: the fixed conditions' values too.
     for (PointPatch& pp : patches_) {
-        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
+        if (!pp.fixed()) continue;
         for (std::size_t k = 0; k < pp.points.size(); ++k) pp.value[k] = pd_[static_cast<std::size_t>(pp.points[k])];
     }
     return true;
@@ -829,8 +852,8 @@ void PointSmoothingMotion::updateAllCoeffs(double t, double deltaT) {
             updateCoeffs(pp, t, deltaT);
             continue;
         }
-        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
-        if (pp.uniformValue) pp.value.assign(pp.points.size(), pp.uniformValue->value(t));
+        if (!pp.fixed()) continue;
+        pp.setValues(t, points0_);
         for (std::size_t k = 0; k < pp.points.size(); ++k) pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
     }
 }
@@ -954,8 +977,8 @@ void PointSmoothingMotion::evaluate(const PolyMesh& mesh, double t, double delta
                 Vec3& v = pd_[static_cast<std::size_t>(pp.points[k])];
                 v = (v + apply(T, v)) / scalar(2);
             }
-        } else if (pp.type == "fixedValue" || pp.type == "uniformFixedValue") {
-            if (pp.uniformValue) pp.value.assign(pp.points.size(), pp.uniformValue->value(t));
+        } else if (pp.fixed()) {
+            pp.setValues(t, points0_);
             for (std::size_t k = 0; k < pp.points.size(); ++k)
                 pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
         }
@@ -1379,7 +1402,7 @@ std::vector<io::FieldData> PointSmoothingMotion::writeData() const {
     }
     for (std::size_t i = 0; i < patches_.size() && i < p.patches.size(); ++i) {
         const PointPatch& pp = patches_[i];
-        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
+        if (!pp.fixed()) continue;
         p.patches[i].hasValue = true;
         p.patches[i].valueUniform = false;
         p.patches[i].value.clear();

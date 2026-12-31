@@ -466,7 +466,7 @@ public:
 
         const label nc = host.ctx.nCells();
         std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0));
-        const fs::path af = fs::path(host.dir(host.startTime)) / (name_ + ":alpha1");
+        const fs::path af = fs::path(host.timeDir(host.startTime)) / (name_ + ":alpha1");
         if (fs::exists(af)) {
             io::ParseOptions fo;
             fo.caseDir = host.caseDir;
@@ -615,7 +615,7 @@ public:
         fieldName_ = b_.alpha1->name() + ".solid";
         const label nc = host_.ctx.nCells();
         std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0));
-        const fs::path af = fs::path(host_.dir(host_.startTime)) / fieldName_;
+        const fs::path af = fs::path(host_.timeDir(host_.startTime)) / fieldName_;
         if (fs::exists(af)) {
             io::ParseOptions fo;
             fo.caseDir = host_.caseDir;
@@ -944,10 +944,11 @@ public:
         // Zone face sums (in the zone's face order, as v1912).
         const label nf = static_cast<label>(signs_.size());
         double sumPhi = 0, sumMagPhi = 0, CpfMean = 0, primaryInletTfMean = 0;
+        // (Filled on every processor, also one without faces of the zone.)
+        volScalarField Cp(host_.ctx, "Cp", scalar(0), "calculated");
+        cpFieldKernel(Cp, th);
+        Cp.updateGhosts();
         if (nf > 0) {
-            volScalarField Cp(host_.ctx, "Cp", scalar(0), "calculated");
-            cpFieldKernel(Cp, th);
-            Cp.updateGhosts();
             const surfaceScalarField Cpf = fvc::interpolate(Cp);
             const surfaceScalarField Tf = fvc::interpolate(*T);
             gatherFacesKernel(faceBuf_, phi->values().data(), Cpf.values().data(), Tf.values().data(), faces_.data(),
