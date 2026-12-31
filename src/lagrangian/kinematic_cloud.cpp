@@ -6417,8 +6417,8 @@ void KinematicCloud::readInjectedParticles(Injector& in, const std::string& rel,
             in.diameters.push_back(dd[k]);
             in.ipU.push_back(Vec3{static_cast<scalar>(U[3 * k]), static_cast<scalar>(U[3 * k + 1]),
                                   static_cast<scalar>(U[3 * k + 2])});
-            // A sphere's volume: v2412 pi/6, v1912 pi/16.
-            const double vol = dd[k] * dd[k] * dd[k] * 3.14159265358979323846 / (io::v2412Dialect() ? 6.0 : 16.0);
+            // A sphere's volume: pi/6 in ESI since v2212, pi/16 before.
+            const double vol = dd[k] * dd[k] * dd[k] * 3.14159265358979323846 / (io::esiSince(2212) ? 6.0 : 16.0);
             in.ipVolume.push_back(vol);
             sumVolume += vol;
         }
@@ -6532,8 +6532,8 @@ void KinematicCloud::readInjectedParticleDistribution(Injector& in, const std::s
             dMin = std::min(dMin, ic.d[k]);
             dMax = std::max(dMax, ic.d[k]);
         }
-        // v2412 pi/6 (a sphere's volume), v1912 pi/16.
-        const double volume = sumPow3 * 3.14159265358979323846 / (io::v2412Dialect() ? 6.0 : 16.0);
+        // pi/6 (a sphere's volume) in ESI since v2212, pi/16 before.
+        const double volume = sumPow3 * 3.14159265358979323846 / (io::esiSince(2212) ? 6.0 : 16.0);
         sumVolume += volume;
         tg.flowRate = volume / dTime;
         // distributionModels::general from the samples: bins of binWidth,
@@ -6812,8 +6812,8 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         const io::Dictionary& rd = sd.subDict("RosinRammlerDistribution");
         in.minValue = rd.get<double>("minValue");
         in.maxValue = rd.get<double>("maxValue");
-        // v2412: lambda (or d), sampled by its own formula.
-        in.rrV2412 = io::v2412Dialect() || rd.found("lambda");
+        // ESI since v2112: lambda (or d), sampled by its own formula.
+        in.rrV2412 = io::esiSince(2112) || rd.found("lambda");
         in.rrD = rd.found("lambda") ? rd.get<double>("lambda") : rd.get<double>("d");
         in.rrN = rd.get<double>("n");
         if (in.rrV2412 && (in.rrD < 1e-300 || in.rrN < 1e-300))
@@ -7244,8 +7244,8 @@ double KinematicCloud::sampleSize(const Injector& in) {
     }
     // distributionModels::uniform::sample: Random::position(min, max).
     if (in.sizeDist == 2) return in.minValue + rnd_.sample01() * (in.maxValue - in.minValue);
-    if (!foundation_ && io::v2412Dialect()) {
-        // OpenFOAM v2412 distributionModels::normal::sample: the standard
+    if (io::esiSince(2112)) {
+        // OpenFOAM v2412 (ESI since v2112) distributionModels::normal::sample: the standard
         // normal CDF between the bounds, inverted with Math::erfInv
         // (a = 0.147); mu and sigma are the mean and standard deviation.
         const double mu = in.expectation, sigma = in.variance;
@@ -7371,7 +7371,7 @@ bool KinematicCloud::patchInjectionPosition(Injector& in, Vec3& p, label& cell, 
     // right to left (t first); v2412's barycentric2D01(rnd) draws s first
     // (v2412 cases, or sFirst from the caller).
     double s = 0, t = 0;
-    if (sFirst || (!foundation_ && io::v2412Dialect())) {
+    if (sFirst || io::esiSince(2006)) {
         s = rnd_.sample01();
         t = rnd_.sample01();
     } else {
@@ -7715,7 +7715,7 @@ void KinematicCloud::inject(double time, double deltaT) {
             // time (not offset by SOI, as v1912); manualInjection's is
             // ROOTVSMALL in v1912 and SOI + SMALL in v2412, which spreads the
             // parcels' injection times over 1e-15.
-            const double manualEnd = (!foundation_ && io::v2412Dialect()) ? in.SOI + 1e-15 : 1e-150;
+            const double manualEnd = io::esiSince(2112) ? in.SOI + 1e-15 : 1e-150;  // ESI since v2112
             const double timeEnd = in.type == 0                     ? manualEnd
                                    : (in.type == 4 || in.type == 5) ? in.duration
                                                                     : in.SOI + in.duration;
@@ -7814,8 +7814,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                                                  ": cannot find parcel injection cell for (" + std::to_string(p.x) +
                                                  " " + std::to_string(p.y) + " " + std::to_string(p.z) + ")");
                 } else if (in.type == 7) {
-                    if (v2412Injection_ || io::v2412Dialect()) {
-                        // v2412: rnd.shuffle(injectorOrder_) (Fisher-Yates
+                    if (v2412Injection_ || io::esiSince(2112)) {
+                        // ESI since v2112: rnd.shuffle(injectorOrder_) (Fisher-Yates
                         // from the end, Random::position<label>(0, i)).
                         for (label q = static_cast<label>(in.coneOrder.size()) - 1; q > 0; --q) {
                             const label j = std::min(static_cast<label>(rnd_.sample01() * double(q + 1)), q);
@@ -8059,7 +8059,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // fraction 1, so on a moving mesh it is located in the moved
                 // geometry; checkParcelProperties then sets the step
                 // fraction (sf0).
-                st.stepFraction = !foundation_ && io::v2412Dialect() ? 1 : 0;
+                st.stepFraction = io::esiSince(2012) ? 1 : 0;  // ESI since v2012
                 if (direct) st = st13;
                 pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, newTypeId(in));
                 // OpenFOAM 13/14 SprayCloud::checkParcelProperties: injector =

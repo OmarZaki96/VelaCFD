@@ -166,7 +166,7 @@ IddesCoeffs readIddes(const io::Dictionary& c, IddesCoeffs d) {
 void desDeltas(const ModelContext& mc, const io::Dictionary& les, DesMode mode, const std::string& model,
                Array<scalar>& delta, Array<scalar>& hmax) {
     if (mode != DesMode::IDDES) {
-        if (VorticityDelta::handles(les.get<std::string>("delta")) && io::v2412Dialect()) {
+        if (VorticityDelta::handles(les.get<std::string>("delta")) && io::esiSince(2212)) {
             // Computed by the model (VorticityDelta); OpenFOAM's initial
             // delta is SMALL.
             delta.assign(std::vector<scalar>(static_cast<std::size_t>(mc.polyMesh.nCells), detail::kSmall));
@@ -204,13 +204,13 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     d_.Ct4 = coeff(c, "Ct4", scalar(0.5));
     d_.fwStar = coeff(c, "fwStar", scalar(0.424));
     // v2412 DDES with useSigma reads Cd1 from Cd1Sigma (default 10).
-    const bool sigma2412 = io::v2412Dialect() && c.getOrDefault<bool>("useSigma", false);
+    const bool sigma2412 = io::esiSince(2212) && c.getOrDefault<bool>("useSigma", false);
     d_.Cd1 = delayed ? (sigma2412 ? coeff(c, "Cd1Sigma", scalar(10)) : coeff(c, "Cd1", scalar(8))) : scalar(8);
     d_.Cd2 = delayed ? coeff(c, "Cd2", scalar(3)) : scalar(3);
     d_.mode = mode;
     // v2412 SpalartAllmarasDES::psi starts at zero: lowReCorrection false
     // leaves psi = 0 (v1912: 1).
-    if (io::v2412Dialect()) d_.psiUncorrected = 0;
+    if (io::esiSince(2212)) d_.psiUncorrected = 0;
     if (mode == DesMode::IDDES) d_.iddes = readIddes(c, {8, 3, 3.55, 1.63});
     if (io::foundationDialect()) {
         // OpenFOAM 13/14 (Foundation): no ft2 trip term at all; DES and
@@ -227,15 +227,15 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
         d_.Cd2 = 3;
         d_.iddes.fdNuEff = true;
     }
-    if (io::v2412Dialect()) {
-        // v2412 (SpalartAllmarasBase): the trip term is a switch, off by
+    if (io::esiSince(2212)) {
+        // ESI since v2212 (SpalartAllmarasBase): the trip term is a switch, off by
         // default; the sigma form of Stilda and the ZDES shielding are
         // v2412 options VelaCFD does not have.
         d_.ft2 = c.getOrDefault<bool>("ft2", false);
         d_.useSigma = c.getOrDefault<bool>("useSigma", false);
         d_.Ctrans = coeff(c, "Ctrans", scalar(67.7));
         if (mode == DesMode::IDDES) d_.iddes.fe = c.getOrDefault<bool>("fe", true);
-        if (delayed) {
+        if (delayed && io::esiSince(2412)) {  // ZDES2020 shielding: v2412
             const std::string shielding = c.getOrDefault<std::string>("shielding", "standard");
             if (shielding != "standard" && shielding != "ZDES2020")
                 throw std::runtime_error(type() + ": unknown shielding '" + shielding +
@@ -256,7 +256,7 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     if (d_.zdes) updateWallNormals();
     desDeltas(mc, les_, mode, type(), delta_, hmax_);
     if (isVanDriest(les_)) vanDriest_ = std::make_unique<VanDriestDelta>(mc, les_, type());
-    if (mode != DesMode::IDDES && io::v2412Dialect() && VorticityDelta::handles(les_.get<std::string>("delta"))) {
+    if (mode != DesMode::IDDES && io::esiSince(2212) && VorticityDelta::handles(les_.get<std::string>("delta"))) {
         vortDelta_ = std::make_unique<VorticityDelta>(mc, les_, type());
         if (vortDelta_->computedAtConstruction()) updateVorticityDelta();
     }
@@ -561,7 +561,7 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
         CDESkom_ = coeff(c, "CDESkom", CDESkom_);
         CDESkeps_ = coeff(c, "CDESkeps", CDESkeps_);
     }
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2212)) {
         useSigma_ = c.getOrDefault<bool>("useSigma", false);
         Ctrans_ = coeff(c, "Ctrans", Ctrans_);
         if (useSigma_ && mode == DesMode::IDDES)
@@ -583,7 +583,7 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     les_ = les;
     desDeltas(mc, les, mode, type(), delta_, hmax_);
     if (isVanDriest(les_)) vanDriest_ = std::make_unique<VanDriestDelta>(mc, les_, type());
-    if (mode != DesMode::IDDES && io::v2412Dialect() && VorticityDelta::handles(les_.get<std::string>("delta"))) {
+    if (mode != DesMode::IDDES && io::esiSince(2212) && VorticityDelta::handles(les_.get<std::string>("delta"))) {
         vortDelta_ = std::make_unique<VorticityDelta>(mc, les_, type());
         if (vortDelta_->computedAtConstruction()) updateVorticityDelta();
     }
@@ -700,7 +700,7 @@ bool KOmegaSSTDES::sigmaS2(const fv::volTensorField& gradU, fv::volScalarField& 
 bool KOmegaSSTDES::lesRegion(scalar* out) const {
     // OpenFOAM v2412 kOmegaSSTDES::LESRegion: neg(dTilda - lRAS), with F1
     // (CDES) of the current k and omega.
-    if (!io::v2412Dialect()) return false;
+    if (!io::esiSince(2212)) return false;
     const fv::FvContext& ctx = k_.context();
     fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
     currentF1(F1f);
@@ -713,7 +713,7 @@ bool KOmegaSSTDES::lesRegion(scalar* out) const {
 }
 
 bool KOmegaSSTDES::lesRegionBoundary(scalar* boundary) const {
-    if (!io::v2412Dialect()) return false;
+    if (!io::esiSince(2212)) return false;
     // The boundary values of the same algebra: delta is SMALL and the
     // shielding r 0 (fd 1) on every patch.
     if (mode_ == DesMode::IDDES)

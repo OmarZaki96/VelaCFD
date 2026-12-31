@@ -57,7 +57,7 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
         // v1912's and OpenFOAM 13's SpalartAllmaras have no k (k() is a zero
         // field), so nutkWallFunction gives nut = 0 on these walls; v2412
         // estimates k from nuTilda and the strain rate (correctNut).
-        if (!io::v2412Dialect())
+        if (!io::esiSince(2106))
             svc_.log() << "SpalartAllmaras: nutkWallFunction evaluates with k = 0 (nut = 0 on the wall)\n";
     }
     const auto& patches = mc.U.context().patches();
@@ -132,7 +132,7 @@ void SpalartAllmaras::correctNut(bool lagged) {
                 nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fv1(tb[b] / (vf ? vf[b] : nu), Cv1) : scalar(0);
             });
     }
-    if ((!nutkPatches_.empty() || !nutkRoughPatches_.empty() || !nutkAtmRoughPatches_.empty()) && io::v2412Dialect()) {
+    if ((!nutkPatches_.empty() || !nutkRoughPatches_.empty() || !nutkAtmRoughPatches_.empty()) && io::esiSince(2106)) {
         // v2412 SpalartAllmarasBase::k() is an estimate (Bredberg eq. 4.50):
         // cbrt(fv1) nuTilda sqrt(2/Cmu) |symm(grad(U))| with Cmu 0.09, of the
         // nuTilda nut was just made from (v1912 and OpenFOAM 13: zero).
