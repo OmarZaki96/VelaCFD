@@ -171,6 +171,13 @@ int runSurfaceMeshImport(const std::vector<std::string>& argv) {
                 t = io::fileHeader("faceList", loc, "faces", wo);
                 t += "\n" + std::to_string(s.faces.size()) + "\n(\n";
                 for (const auto& f : s.faces) {
+                    if (f.size() > 10) {
+                        // (past the short length: one point per line)
+                        t += "\n" + std::to_string(f.size()) + "\n(\n";
+                        for (const auto v : f) t += std::to_string(v) + "\n";
+                        t += ")\n\n";
+                        continue;
+                    }
                     t += std::to_string(f.size()) + "(";
                     for (std::size_t k = 0; k < f.size(); ++k) {
                         if (k) t += " ";

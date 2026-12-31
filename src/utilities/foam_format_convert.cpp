@@ -559,6 +559,13 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
                         } else {
                             const std::size_t n = offsets.empty() ? 0 : offsets.size() - 1;
                             auto face = [&](std::size_t f) {
+                                if (offsets[f + 1] - offsets[f] > 10) {
+                                    // (past the short length: one point per line)
+                                    std::string s = "\n" + std::to_string(offsets[f + 1] - offsets[f]) + "\n(\n";
+                                    for (std::int64_t k = offsets[f]; k < offsets[f + 1]; ++k)
+                                        s += std::to_string(verts[static_cast<std::size_t>(k)]) + "\n";
+                                    return s + ")\n";
+                                }
                                 std::string s = std::to_string(offsets[f + 1] - offsets[f]) + "(";
                                 for (std::int64_t k = offsets[f]; k < offsets[f + 1]; ++k)
                                     s += (k > offsets[f] ? " " : "") +

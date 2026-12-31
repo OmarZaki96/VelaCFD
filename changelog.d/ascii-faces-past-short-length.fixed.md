@@ -1,0 +1,1 @@
+- Mesh writing: in ASCII `faces` files, a face of more than 10 points is now written one point per line, as OpenFOAM writes it, instead of on one line. The mesh itself was the same (snappyHexMesh, foamFormatConvert and the surface mesh importers).

@@ -1071,6 +1071,19 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         for (label f = 0; f < mesh.nFaces(); ++f) {
             const label n = mesh.faceSize(f);
             const label* v = mesh.face(f);
+            if (n > 10) {
+                // (a face of more than 10 points: one point per line, as
+                // OpenFOAM's list writing does past its short length)
+                s += '\n';
+                s += std::to_string(n);
+                s += "\n(\n";
+                for (label k = 0; k < n; ++k) {
+                    s += std::to_string(v[k]);
+                    s += '\n';
+                }
+                s += oneLine ? ")" : ")\n\n";
+                continue;
+            }
             s += std::to_string(n);
             s += '(';
             for (label k = 0; k < n; ++k) {
