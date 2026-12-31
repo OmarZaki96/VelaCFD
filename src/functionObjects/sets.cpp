@@ -4294,9 +4294,10 @@ void Surfaces::writeBoundaryData(const std::string& surface, const std::string& 
         out += ")\n";
         return out;
     };
-    // v2412 writes each file with a FoamFile header ("face data", the
-    // absolute output directory as location) and the closing comment line.
-    const bool v2412 = io::v2412Dialect();
+    // ESI (from v2006) writes each file with a FoamFile header ("face data",
+    // the absolute output directory as location) and the closing comment
+    // line; v1912 writes the data only.
+    const bool v2412 = io::esiSince(2006);
     const auto head = [&](const fs::path& dir, const std::string& object, std::size_t ncomp) {
         if (!v2412) return std::string();
         const std::string cls = ncomp == 1   ? "scalarField"
