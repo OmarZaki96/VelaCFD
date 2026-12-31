@@ -3650,6 +3650,16 @@ shallowWaterGate() {
     for t in 0.5 1; do
         python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-9 h hU phi U hTotal || fail=1
     done
+    # Every file OpenFOAM writes, with OpenFOAM's dimensions (OpenFOAM reads
+    # them back when it continues from VelaCFD's files: phi is hU's flux).
+    for k in "$c"/1/*; do
+        [ -f "$k" ] || continue
+        if [ ! -f "$v/1/${k##*/}" ]; then
+            echo "  VelaCFD did not write ${k##*/}"; fail=1
+        elif [ "$(grep -m1 '^dimensions' "$k" | tr -s ' ')" != "$(grep -m1 '^dimensions' "$v/1/${k##*/}" | tr -s ' ')" ]; then
+            echo "  ${k##*/}: dimensions differ from OpenFOAM's"; fail=1
+        fi
+    done
     for k in g Omega; do
         if python3 "$HERE/compare_fields.py" "${v}_$k/1" "$c/1" 1e-9 h hU phi > "${v}_$k/compare.txt"; then
             echo "  must-fail control ($k x 1.001): PASSED the comparison"; cat "${v}_$k/compare.txt"; fail=1
