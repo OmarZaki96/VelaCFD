@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -780,8 +781,9 @@ public:
         shareWallDist();
     }
     ~LaplacianMotionImpl() override {
-        models::setMotionWallDistPatches(&ctx_.mesh(), this, nullptr);
-        if (diffFv_) models::setMotionWallDistPatches(diffFv_, this, nullptr);
+        // The meshes it registered under (as keys only: the context may be
+        // gone by now, the solver destroying it first).
+        for (const FvMesh* m : wallDistMeshes_) models::setMotionWallDistPatches(m, this, nullptr);
     }
     void setSolidBody(const fv::MeshMotion& m) {
         solidBody_ = &m;
@@ -811,6 +813,9 @@ private:
     void interpolateToPoints(const PolyMesh& mesh, const MeshGeometry& pg);
     void buildCoupledPoints(const PolyMesh& mesh);
     void constrainPoints(const PolyMesh& mesh, const MeshGeometry& pg);
+    // OpenFOAM's pointConstraints sync: each point shared between processes
+    // takes the copy of largest magnitude (ties: the lowest process).
+    void syncProcessorPointsMaxMag();
     std::vector<Vec3> layeredPoints(const PolyMesh& mesh);
 
     // The mesh the wall-distance wave runs on: this mesh with the listed
@@ -836,6 +841,7 @@ private:
     const fv::FvSchemes* waveSchemes_ = nullptr;
 
     const fv::FvContext& ctx_;
+    std::vector<const FvMesh*> wallDistMeshes_;  // where shareWallDist registered this motion
     const FvMesh* diffFv_ = nullptr;
     std::vector<Patch> diffPatches_;
     std::string solverName_;
@@ -1470,6 +1476,18 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         }
         const std::vector<double> v = cd.internalValues(cells.size());
         for (std::size_t i = 0; i < cells.size(); ++i) cells[i] = fromDoubles<T>(v, i);
+        // The cellMotion patches start from the file's values (OpenFOAM's
+        // fixedValue dictionary constructor): until their first update,
+        // which v1912 and OpenFOAM 13 make after displacementSBRStress
+        // takes grad(cellDisplacement), they are the written ones.
+        for (std::size_t i = 0; i < pointPatches_.size() && i < cd.patches.size(); ++i) {
+            const auto n = static_cast<std::size_t>(ctx.patches()[i].size);
+            if (!pointPatches_[i].fixed() || n == 0 || !cd.patches[i].hasValue) continue;
+            const std::vector<double> pv = cd.patchValues(i, n);
+            if (pv.size() != n * static_cast<std::size_t>(kVector ? 3 : 1)) continue;
+            specs[i].value.resize(n);
+            for (std::size_t k = 0; k < n; ++k) specs[i].value[k] = fromDoubles<T>(pv, k);
+        }
         // OpenFOAM's fv fixedNormalSlip writes a fixedValue entry (zero) and
         // reads it back on a restart.
         for (const io::PatchFieldData& pd : cd.patches)
@@ -1993,7 +2011,10 @@ void LaplacianMotionImpl<T>::shareWallDist() {
     const Diffusivity* d = &diffusivity_;
     while (d && d->type != "inverseDistance") d = d->base.get();
     if (!d) return;
-    models::setMotionWallDistPatches(diffFv_ ? diffFv_ : &ctx_.mesh(), this, &d->patches);
+    const FvMesh* m = diffFv_ ? diffFv_ : &ctx_.mesh();
+    models::setMotionWallDistPatches(m, this, &d->patches);
+    if (std::find(wallDistMeshes_.begin(), wallDistMeshes_.end(), m) == wallDistMeshes_.end())
+        wallDistMeshes_.push_back(m);
 }
 
 template <class T>
@@ -2115,8 +2136,12 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // distances on the listed patches only (fixedValue); the other
         // patches' y is zeroGradient, so their faces take the owner cell's
         // (corrected) distance.
+        // OpenFOAM v2606 (inverseDistanceDiffusivity::correct) puts the
+        // wave's cell distances in a field that is zeroGradient on every
+        // patch: all boundary faces take their owner cell's distance.
         const bool of13 = io::foundationDialect();
         const bool v2412 = io::v2412Dialect();
+        const bool v2606 = !of13 && io::esiVersion() >= 2606;
         std::vector<char> listed(static_cast<std::size_t>(nF) - static_cast<std::size_t>(nIn), 0);
         for (const Patch& p : mesh.patches)
             if (std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end())
@@ -2143,9 +2168,9 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         const models::WallDistance& y = waveY_;
         std::vector<scalar> yf(nF);
         for (label f = 0; f < mesh.nFaces(); ++f)
-            yf[f] = f < nIn                                                         ? interpolate(y.cells, f)
-                    : of13 || (v2412 && !listed[static_cast<std::size_t>(f - nIn)]) ? y.cells[mesh.owner[f]]
-                                                                                    : y.boundary[f - nIn];
+            yf[f] = f < nIn                                                                  ? interpolate(y.cells, f)
+                    : of13 || v2606 || (v2412 && !listed[static_cast<std::size_t>(f - nIn)]) ? y.cells[mesh.owner[f]]
+                                                                                             : y.boundary[f - nIn];
         interpolateCoupled(y.cells, yf);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseFaceDistance") {
@@ -2601,6 +2626,13 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
                 }
             }
         }
+        // Decomposed runs: OpenFOAM's pointConstraints::constrain then syncs
+        // the points shared between processes, each copy taking the value of
+        // largest magnitude (maxMagSqrEqOp), so a fixed value on one process
+        // does not hold against a larger value from another (a point on a
+        // fixedValue patch on one side and a zeroGradient patch on the other).
+        // Ties keep the lowest process's value.
+        syncProcessorPointsMaxMag();
         // Constraint patches then constrain their points to the patch plane
         // (wedge, symmetryPlane: the patch's mean normal; symmetry and empty:
         // the plane normal to the point normal, as an empty patch usually
@@ -2642,6 +2674,56 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
     } else {
         (void)mesh;
         (void)g;
+        syncProcessorPointsMaxMag();
+    }
+}
+
+template <class T>
+void LaplacianMotionImpl<T>::syncProcessorPointsMaxMag() {
+    if (nProcPoints_ <= 0) return;
+    constexpr int nc = kVector ? 3 : 1;
+    const auto magSqr = [](const T& v) -> scalar {
+        if constexpr (kVector) {
+            return dot(v, v);
+        } else {
+            return v * v;
+        }
+    };
+    const auto n = static_cast<std::size_t>(nProcPoints_);
+    std::vector<scalar> m(n, scalar(-1));
+    for (const auto& [q, id] : procPoints_) {
+        const auto k = static_cast<std::size_t>(id);
+        m[k] = std::max(m[k], magSqr(pointValues_[static_cast<std::size_t>(q)]));
+    }
+    parallel::max(m.data(), nProcPoints_);
+    const auto me = static_cast<scalar>(parallel::myRank());
+    std::vector<scalar> who(n, -std::numeric_limits<scalar>::max());
+    for (const auto& [q, id] : procPoints_) {
+        const auto k = static_cast<std::size_t>(id);
+        if (magSqr(pointValues_[static_cast<std::size_t>(q)]) == m[k]) who[k] = -me;
+    }
+    parallel::max(who.data(), nProcPoints_);
+    std::vector<scalar> b(static_cast<std::size_t>(nc) * n, scalar(0));
+    std::vector<char> done(n, 0);
+    for (const auto& [q, id] : procPoints_) {
+        const auto k = static_cast<std::size_t>(id);
+        const T& v = pointValues_[static_cast<std::size_t>(q)];
+        if (done[k] || who[k] != -me || magSqr(v) != m[k]) continue;
+        done[k] = 1;
+        if constexpr (kVector) {
+            b[3 * k] = v.x, b[3 * k + 1] = v.y, b[3 * k + 2] = v.z;
+        } else {
+            b[k] = v;
+        }
+    }
+    parallel::sum(b.data(), static_cast<int>(b.size()));
+    for (const auto& [q, id] : procPoints_) {
+        const auto k = static_cast<std::size_t>(id);
+        if constexpr (kVector) {
+            pointValues_[static_cast<std::size_t>(q)] = Vec3{b[3 * k], b[3 * k + 1], b[3 * k + 2]};
+        } else {
+            pointValues_[static_cast<std::size_t>(q)] = b[k];
+        }
     }
 }
 
@@ -2977,9 +3059,20 @@ std::vector<Vec3> LaplacianMotionImpl<T>::layeredPoints(const PolyMesh& mesh) {
             if (f < mesh.nInternalFaces()) cellFaces[mesh.neighbour[f]].push_back(f);
         }
         for (const LayeredRegion& r : layered_) {
+            // uniformFollow: the mean displacement of the patch's points over
+            // all processors (gAverage of its patchInternalField); a
+            // processor without faces of the patch still moves its region.
             const PointPatch& fp = pointPatches_[static_cast<std::size_t>(r.followPatch)];
-            if (fp.points.empty()) continue;
-            const Vec3 d = pointValues_[static_cast<std::size_t>(fp.points.front())];
+            scalar acc[4] = {0, 0, 0, static_cast<scalar>(fp.points.size())};
+            for (label q : fp.points) {
+                const Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                acc[0] += v.x;
+                acc[1] += v.y;
+                acc[2] += v.z;
+            }
+            parallel::sum(acc, 4);
+            if (acc[3] == 0) continue;
+            const Vec3 d{acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3]};
             for (label c : r.cells) {
                 for (label f : cellFaces[static_cast<std::size_t>(c)]) {
                     const label* v = mesh.face(f);

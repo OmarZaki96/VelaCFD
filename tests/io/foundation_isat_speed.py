@@ -9,8 +9,8 @@ Not a pass/fail gate. A methane-air counterflow flame starts from hot gas, with
 the 36-species GRI subset of OpenFOAM's DLR_A_LTS and SandiaD_LTS tutorials
 (<chemkin dir>: grimech30.dat, thermo30.dat, transportProperties, for example
 from Ubuntu's openfoam-examples package). It runs with no table and no mechanism
-reduction (batched on the GPU in a CUDA build), with DAC reduction, with the ISAT
-table, and with both (the last three solve on the host). Prints one line per run:
+reduction, with DAC reduction (both batched on the GPU in a CUDA build), with the
+ISAT table, and with both (the last two solve on the host). Prints one line per run:
 wall-clock seconds per step over the first and the last quarter of the steps, the
 table's hits, and the largest temperature difference from the direct run.
 """

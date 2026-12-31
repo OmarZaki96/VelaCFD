@@ -14,6 +14,18 @@
 # multiphaseEulerFoam: the phase pairs follow v2412's pair hash, which sets
 # which drag coefficient the pressure equation pairs with which phase pair
 # (damBreak4phase, 2 steps: every phase velocity and p_rgh, at TOL).
+# Three cases check v2412 forms the settings sweep found: bubbleColumnMoraga
+# (reactingTwoPhaseEulerFoam bubbleColumn with Moraga lift, 4 steps, at
+# 1e-8): v2412 clamps Re and Sr to their ranges (v1912's min then max pins
+# them to the upper bounds); bubbleColumnCN (twoPhaseEulerFoam bubbleColumn
+# with Crank-Nicolson 0.9, 3 steps): v2412's alpha sub-cycle restores the
+# old-old level of alpha.air too, so it is that of an ordinary field;
+# bubbleColumnMultiphase (reactingMultiphaseEulerFoam bubbleColumn, 1 step):
+# with alpha sub-cycles and several outer correctors, the first sub-cycle of
+# a later corrector starts from the previous corrector's solution before the
+# clamp, so most cells without air end the step at SMALL exactly (where
+# v2412 holds alpha.air at 1e-15, VelaCFD must be within 1e-6 of it; cells
+# near the column, at 1.0x 1e-15, carry round-off).
 #
 # The cases are the reactingTwoPhaseEulerFoam laminar bubbleColumn tutorial
 # and the twoPhaseEulerFoam laminar bubbleColumnIATE tutorial, 2 steps
@@ -59,12 +71,18 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 
-CASES="bubbleColumn bubbleColumnEvaporating bubbleColumnIATE damBreak4phase"
+CASES="bubbleColumn bubbleColumnEvaporating bubbleColumnIATE damBreak4phase bubbleColumnMoraga bubbleColumnCN
+       bubbleColumnMultiphase"
 declare -A SRC=([bubbleColumn]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn
                 [bubbleColumnEvaporating]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating
                 [bubbleColumnIATE]=multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE
-                [damBreak4phase]=multiphase/multiphaseEulerFoam/damBreak4phase)
-declare -A STEPS=([bubbleColumn]=2 [bubbleColumnEvaporating]=1 [bubbleColumnIATE]=2 [damBreak4phase]=2)
+                [damBreak4phase]=multiphase/multiphaseEulerFoam/damBreak4phase
+                [bubbleColumnMoraga]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn
+                [bubbleColumnCN]=multiphase/twoPhaseEulerFoam/laminar/bubbleColumn
+                [bubbleColumnMultiphase]=multiphase/reactingMultiphaseEulerFoam/laminar/bubbleColumn)
+declare -A STEPS=([bubbleColumn]=2 [bubbleColumnEvaporating]=1 [bubbleColumnIATE]=2 [damBreak4phase]=2
+                  [bubbleColumnMoraga]=4 [bubbleColumnCN]=3 [bubbleColumnMultiphase]=1)
+declare -A CASETOL=([bubbleColumnMoraga]=1e-8)
 # Cases run with every solver converged to 1e-18 (GAMG and smoothSolver
 # become PCG/DIC and PBiCGStab/DILU) and upwind convection: with the
 # tutorial's limited schemes, bubbleColumnEvaporating's gas region is
@@ -73,7 +91,9 @@ declare -A STEPS=([bubbleColumn]=2 [bubbleColumnEvaporating]=1 [bubbleColumnIATE
 declare -A TIGHT=([bubbleColumnEvaporating]=1)
 declare -A CMP=([bubbleColumn]="alpha.air p_rgh" [bubbleColumnEvaporating]="T.gas U.gas p_rgh"
                 [bubbleColumnIATE]="alpha.air p_rgh T.water"
-                [damBreak4phase]="U.air U.water U.oil U.mercury p_rgh")
+                [damBreak4phase]="U.air U.water U.oil U.mercury p_rgh"
+                [bubbleColumnMoraga]="alpha.air p_rgh" [bubbleColumnCN]="alpha.air p_rgh"
+                [bubbleColumnMultiphase]="alpha.air p_rgh")
 
 # makeCase <name> <dir> <release>: copies the tutorial, sets the banner, the
 # run length, ascii output and converged solvers, and meshes it with the
@@ -122,6 +142,12 @@ def solution(t):
     t = re.sub(r"(\btolerance\s+)[^;(]+;", r"\g<1>1e-12;", t)
     return re.sub(r"(\bmaxIter\s+)[^;]+;", r"\g<1>2000;", t)
 edit(c + "/system/fvSolution", solution)
+if name == "bubbleColumnMoraga":
+    edit(c + "/constant/phaseProperties",
+         lambda t: re.sub(r"(\blift\s*\()\s*\);", r"\1\n    (air in water) { type Moraga; }\n);", t, count=1))
+if name == "bubbleColumnCN":
+    edit(c + "/system/fvSchemes",
+         lambda t: re.sub(r"(ddtSchemes\s*\{\s*default\s+)\w+;", r"\1CrankNicolson 0.9;", t))
 if tight:
     edit(c + "/system/fvSchemes",
          lambda t: re.sub(r"Gauss (vanLeer|limitedLinearV? 1)", "Gauss upwind", t))
@@ -139,12 +165,15 @@ endTime() {  # <case dir>: the last time directory
 }
 
 if [ -n "$MAKE_REFERENCE" ]; then
-    rm -rf "${REF:?}"
-    for n in $CASES; do
+    # MAKE_REFERENCE_CASES: only these cases (the others' references stay).
+    [ -n "${MAKE_REFERENCE_CASES:-}" ] || rm -rf "${REF:?}"
+    for n in ${MAKE_REFERENCE_CASES:-$CASES}; do
         c="$WORK/$n.of"
         makeCase "$n" "$c" v2412
         app=$(sed -n 's/^ *application *\([A-Za-z0-9_]*\);.*/\1/p' "$c/system/controlDict")
-        (cd "$c" && $app > log.$app 2>&1) || { echo "$app failed in $c"; exit 1; }
+        # v2412's twoPhaseEulerFoam with Crank-Nicolson aborts on exit
+        # ("corrupted double-linked list") after writing the last step.
+        (cd "$c" && $app > log.$app 2>&1) || grep -q "^End" "$c/log.$app" || { echo "$app failed in $c"; exit 1; }
         t=$(endTime "$c")
         mkdir -p "$REF/$n"
         for f in ${CMP[$n]}; do gzip -9 -c "$c/$t/$f" > "$REF/$n/$f.gz"; done
@@ -168,8 +197,23 @@ for n in $CASES; do
             echo "== $n, v2412 banner: fields at $t against OpenFOAM v2412"
             grep -q "^OpenFOAM v2412 forms (controlDict header)" "$c/log.vela" ||
                 { echo "  log does not name the v2412 forms  FAILED"; fail=1; }
-            python3 "$FIELDS" "$c/$t" "$ref" $TOL ${CMP[$n]} || fail=1
-        elif python3 "$FIELDS" "$c/$t" "$ref" $TOL ${CMP[$n]} > /dev/null; then
+            python3 "$FIELDS" "$c/$t" "$ref" "${CASETOL[$n]:-$TOL}" ${CMP[$n]} || fail=1
+            if [ $n = bubbleColumnMultiphase ]; then
+                python3 - "$c/$t/alpha.air" "$ref/alpha.air" <<'PY' || fail=1
+import re, sys
+def cells(p):
+    t = open(p).read()
+    m = re.search(r"internalField\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(", t)
+    return [float(x) for x in t[m.end():t.index(")", m.end())].split()]
+v, r = cells(sys.argv[1]), cells(sys.argv[2])
+small = [i for i in range(len(r)) if r[i] == 1e-15]
+bad = [i for i in small if abs(v[i] - r[i]) > 1e-6 * r[i]]
+print("  alpha.air in the %d cells held at SMALL: %d differ by more than 1e-6%s"
+      % (len(small), len(bad), "  FAILED" if bad or not small else ""))
+sys.exit(1 if bad or not small else 0)
+PY
+            fi
+        elif python3 "$FIELDS" "$c/$t" "$ref" "${CASETOL[$n]:-$TOL}" ${CMP[$n]} > /dev/null; then
             echo "  $n, v1912 banner: the fields match the v2412 reference  FAILED"; fail=1
         else
             echo "  $n, v1912 banner: the fields differ from the v2412 reference, as they should"

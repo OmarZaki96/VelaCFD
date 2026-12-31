@@ -32,7 +32,9 @@ struct PrimitivePatch {
     std::vector<std::vector<label>> edgeFaces, faceEdges, faceFaces, pointEdges;
 
     // `faces` hold labels of some point list (only their order matters here).
-    explicit PrimitivePatch(const std::vector<std::vector<label>>& faces);
+    // withFaceFaces false leaves faceFaces empty (less memory on large
+    // surfaces).
+    explicit PrimitivePatch(const std::vector<std::vector<label>>& faces, bool withFaceFaces = true);
     std::size_t nPoints() const { return meshPoints.size(); }
     bool isInternalEdge(std::size_t e) const { return static_cast<label>(e) < nInternalEdges; }
     // Boundary loops in local point labels.
@@ -56,12 +58,14 @@ bool isCoupledPatchType(const std::string& type);
 std::vector<std::vector<label>> readLabelListListFile(const std::string& path);
 // OpenFOAM List output of one inner list: "N{x}" when more than one entry
 // and all equal, "N(a b ..)" up to 10 entries, else one entry per line.
-void appendInnerList(std::string& out, const std::vector<label>& v);
-void appendInnerList(std::string& out, const std::vector<double>& v, int precision);
+// (v1912Layout: OpenFOAM v1912's blank lines around a multi-line list.)
+void appendInnerList(std::string& out, const std::vector<label>& v, bool v1912Layout = false);
+void appendInnerList(std::string& out, const std::vector<double>& v, int precision, bool v1912Layout = false);
 
 // A v2412 meshPoint point patch entry of a pointMesh/boundary file: its
-// points and (constraint count, direction)s in List writeEntry form.
+// points and (constraint count, direction)s in List writeEntry form
+// (`binary`: as a binary stream writes them).
 std::string meshPointPatchText(const std::string& name, const std::vector<label>& pts,
-                               const std::vector<std::pair<int, PPoint>>& cons, int precision);
+                               const std::vector<std::pair<int, PPoint>>& cons, int precision, bool binary = false);
 
 }  // namespace vela::utilities

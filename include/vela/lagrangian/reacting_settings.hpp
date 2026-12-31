@@ -89,6 +89,7 @@ struct ReactingSettings {
     int integT = 0;  // integrationSchemes T: 0 Euler, 1 analytical
     // heatTransferModel
     bool heatTransfer = false, bird = false;
+    RanzMarshallNu ranzMarshall;
     // compositionModel: singlePhaseMixture (reacting) or
     // singleMixtureFraction (multiphase: gas, liquid, solid phases)
     std::vector<CompositionPhase> phases;

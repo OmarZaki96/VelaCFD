@@ -48,7 +48,6 @@ void IncompressibleSolver::readActiveBaffles() {
             io::refuse(pf.type, "patch " + pf.name + ": " + pf.type + " is supported by " +
                                     "pimpleFoam, simpleFoam and PDRFoam (application " +
                                     (app.empty() ? std::string("not named") : app) + ")");
-        if (parallel::nRanks() > 1) io::refuse(pf.type, "patch " + pf.name + ": " + pf.type + " in a decomposed run");
         const io::Dictionary& d = pf.dict;
         ActiveBaffle b;
         b.pressureForce = pressureForce;
@@ -100,17 +99,28 @@ void IncompressibleSolver::updateActiveBaffles() {
         if (b.pressureForce) {
             // This side (p*area), then the other side, both with this
             // side's initial areas.
-            scalar valueDiff = 0;
-            for (label f = 0; f < static_cast<label>(b.initCyclicSf.size()); ++f)
+            scalar valueDiff = 0, area = 0;
+            for (label f = 0; f < static_cast<label>(b.initCyclicSf.size()); ++f) {
                 valueDiff += pc[own[cp.start + f]] * mag(b.initCyclicSf[f]);
+                area += mag(b.initCyclicSf[f]);
+            }
             for (label f = 0; f < np.size; ++f) valueDiff -= pc[own[np.start + f]] * mag(b.initCyclicSf[f]);
             if (!b.forceBased) {
-                const Patch& wp = fm.patches()[b.wall];
-                const std::vector<Vec3>& Sf = fm.hostGeometry().faceAreas;
-                scalar sumMagSf = 0;
-                for (label f = 0; f < wp.size; ++f) sumMagSf += mag(Sf[wp.start + f]);
-                valueDiff = valueDiff / sumMagSf;
+                if (io::v2412Dialect()) {
+                    // v2412: by this processor's initial cyclic area, then
+                    // summed over the processors.
+                    valueDiff = area > 0 ? valueDiff / area : scalar(0);  // (OpenFOAM: area + VSMALL)
+                } else {
+                    // v1912: by the wall patch's current area over all
+                    // processors (each processor's part, then summed).
+                    const Patch& wp = fm.patches()[b.wall];
+                    const std::vector<Vec3>& Sf = fm.hostGeometry().faceAreas;
+                    scalar sumMagSf = 0;
+                    for (label f = 0; f < wp.size; ++f) sumMagSf += mag(Sf[wp.start + f]);
+                    valueDiff = valueDiff / parallel::sum(sumMagSf);
+                }
             }
+            valueDiff = parallel::sum(valueDiff);
             log_ << (b.forceBased ? "Force difference = " : "Area-averaged pressure difference = ") << num(valueDiff)
                  << "\n";
             if (std::abs(valueDiff) > std::abs(b.minThresholdValue) || b.activated) {
@@ -126,7 +136,9 @@ void IncompressibleSolver::updateActiveBaffles() {
             af = b.opening ? b.openFraction : 1 - b.openFraction;
         } else {
             // activeBaffleVelocity: the force difference with each side's
-            // own initial areas; only its sign moves the fraction.
+            // own initial areas; only its sign moves the fraction (not
+            // summed over processors: each one moves its own fraction, as
+            // OpenFOAM does).
             scalar forceDiff = 0;
             for (label f = 0; f < static_cast<label>(b.initCyclicSf.size()); ++f)
                 forceDiff += pc[own[cp.start + f]] * mag(b.initCyclicSf[f]);

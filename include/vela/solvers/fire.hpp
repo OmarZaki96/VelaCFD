@@ -70,6 +70,8 @@ public:
     void hydrostaticInitialisation();
     // singleStepReactingMixture::fresCorrect (semi-implicit models).
     void fresCorrect();
+    // Qdot from the rate of the fuel and its mass fraction as they are now.
+    void updateQdot();
     // FSD::calculateSourceNorm: ft, the flame-area reaction rate (FSDomega,
     // relaxation model) and wFuel.
     void correctFSD();

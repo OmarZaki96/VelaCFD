@@ -75,7 +75,7 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
 // SandiaD tutorials): the model of constant/radiationProperties, corrected
 // when the energy equation takes its sources (every outer corrector, the
 // solverFreq rule of radiationModel::correct) and adding Sh to it.
-void ReactingSolver::setupRadiationOption() {
+void CompressibleSolver::setupRadiationOption() {
     std::vector<fv::RadiationOption*> opts;
     for (const auto& o : fvOptions_->options())
         if (auto* r = dynamic_cast<fv::RadiationOption*>(o.get())) opts.push_back(r);
@@ -89,9 +89,13 @@ void ReactingSolver::setupRadiationOption() {
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (!radiation_) return;
     radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
-    radiation_->setHeatRelease(&Qdot());
-    radiationInEnergy_ = io::foundationDialect();  // OpenFOAM 13 radiation fvModel order
-    radiationBeforeEnergy_ = !radiationInEnergy_;
+    radiation_->setHeatRelease(Qdot_.get());
+    // qr for the wall conditions that read it (externalWallHeatFluxTemperature).
+    if (!ctx_->registry().scalarField("qr")) ctx_->registry().add("qr", radiation_->qr());
+    // The source is built with the energy equation, after its ddt term has
+    // updated the wall temperatures (OpenFOAM 13's fvModel and the fvOption of
+    // v1912 to v2606 alike).
+    radiationInEnergy_ = true;
 }
 
 void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) {
@@ -241,15 +245,18 @@ void ReactingSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // rhoReactingFoam's corrector is rhoPimpleFoam's, which reads it.
+    o.simpleRho = !legacyPressure_ && d.getOrDefault<bool>("SIMPLErho", false);
     // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
     // before prePredictor solves rhoEqn in the first iteration.
     const bool foundationPrev = io::foundationCompressibleForms();
     if (foundationPrev) storePrevIterRho();
-    // rhoEqn.H before the PIMPLE loop.
-    solveContinuity();
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    // rhoEqn.H before the PIMPLE loop (OpenFOAM 13: not with SIMPLErho).
+    if (!foundationSimpleRho()) solveContinuity();
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
         if (!foundationPrev || outer > 1) storePrevIterRho();
@@ -258,7 +265,7 @@ void ReactingSolver::step() {
             solveMomentum(*UEqn, final);
             updateK();
         }
-        solveSpecies(true, io::foundationDialect() && final);  // OpenFOAM 13: YiFinal
+        solveSpecies(true, final);
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
         heConvectionScheme_ = nullptr;

@@ -496,6 +496,10 @@ public:
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
     void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
+    // The processor halo (null outside decomposed runs) and its first ghost
+    // slot after nCells.
+    const parallel::ProcessorHalo* processorHalo() const { return halo_.get(); }
+    label processorHaloOffset() const { return haloOffset_; }
     // Decomposed runs: the processor faces' ghost slots [first, first + n)
     // (first counted after nCells), and the exchange of one scalar per
     // processor face: recv[s] = the value the neighbouring process sent
@@ -540,6 +544,11 @@ public:
     // correction vectors and the least-squares data. Decomposed runs keep
     // their halos; split AMI patches pass the halo of their new weights.
     void meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo = nullptr);
+    // The ghost slots stand for other faces from here on (moving
+    // non-conformal couples stitched again): fields drop the ghost values
+    // they hold by slot.
+    void ghostsRenumbered() { ++ghostNumbering_; }
+    long ghostNumbering() const { return ghostNumbering_; }
     // Counts the mesh moves, for objects that cache geometry (wedge
     // transforms).
     long meshMoves() const { return meshMoves_; }
@@ -576,6 +585,7 @@ private:
     std::uint64_t lduFacesVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
+    long ghostNumbering_ = 0;
     mutable std::shared_ptr<const parallel::ProcessorHalo> faceHalo_;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;
     void setLduHalo();

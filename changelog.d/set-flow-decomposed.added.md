@@ -1,1 +1,0 @@
-- The setFlow function object's rotation and vortex modes run decomposed: processor patches take the neighbour cells' velocity and their faces get the flux from the raw face centres, as OpenFOAM (sphereInReversedVortexFlow's own Allrun). Gate `interIso` case sphereInReversedVortexFlowPar.

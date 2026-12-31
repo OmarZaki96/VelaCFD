@@ -354,6 +354,30 @@ def scaledPatches(root):
           ");\n")
 
 
+def precision17(root):
+    """Uniform blocks (a 1 x 0.1 x 1 box in 3 x 2 blocks) written at
+    writePrecision 17: OpenFOAM 14 writes mesh points at
+    max(writePrecision, 15) digits, so 0.7 here is 0.69999999999999984."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 17;\n")
+    xs, zs = (0, 0.4, 0.6, 1), (0, 0.8, 1)
+    verts = [(x, y, z) for y in (0, 0.1) for z in zs for x in xs]
+
+    def v(i, j, k):
+        return k * 12 + j * 4 + i
+
+    blocks = []
+    for j, nz in ((0, 16), (1, 4)):
+        for i, nx in ((0, 8), (1, 4), (2, 8)):
+            blocks.append("hex (%d %d %d %d %d %d %d %d) (%d 1 %d) simpleGrading (1 1 1)" % (
+                v(i, j, 0), v(i + 1, j, 0), v(i + 1, j, 1), v(i, j, 1),
+                v(i, j + 1, 0), v(i + 1, j + 1, 0), v(i + 1, j + 1, 1), v(i, j + 1, 1), nx, nz))
+    write(root, "system/blockMeshDict", "dictionary", "blockMeshDict",
+          "convertToMeters 1;\nvertices\n(\n" + "".join("    (%g %g %g)\n" % p for p in verts) +
+          ");\nblocks\n(\n" + "".join("    %s\n" % b for b in blocks) + ");\nboundary\n(\n);\n")
+
+
 def abl(root):
     """A 2-D-ish box (6 x 4 x 8 cells, 20 m high) with OpenFOAM 14's
     atmospheric boundary layer field functions for U, k and epsilon (the

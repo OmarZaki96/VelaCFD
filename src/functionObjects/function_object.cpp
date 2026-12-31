@@ -3,6 +3,7 @@
 //
 // Function object framework: the controlDict `functions` list, execute and
 // write controls, and the postProcessing/ table files.
+#include "vela/io/case.hpp"
 #include "vela/functionObjects/function_object.hpp"
 
 #include <algorithm>
@@ -132,8 +133,13 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
         base = base / foName / region;
     else
         base = base / region / foName;
+    // (OpenFOAM 13/14 writeFile: the time at which the file is first
+    // written, which is the start time unless a time window or a missing
+    // field holds the first write back.)
+    const bool firstWriteTime = io::foundationDialect() && !extension.empty() && !host.postProcessing();
     const fs::path dir = base / (!timeDir.empty()    ? timeDir
                                  : extension.empty() ? host.startTimeName()
+                                 : firstWriteTime    ? host.timeName()
                                                      : host.fileStartTimeName());
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -270,7 +276,7 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
             continue;
         }
         if (!any && warnMissing) {
-            host_.log() << "--> FOAM Warning : \n    From Foam::labelHashSet "
+            host_.log() << io::foamWarningHead() << "\n    From Foam::labelHashSet "
                            "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
                            "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line "
                         << (anyGroups ? "1112\n    Cannot find any patch or group names"
@@ -499,9 +505,14 @@ io::FieldData FunctionObject::readStartField(const std::string& name) const {
 io::DimensionSet FunctionObject::dimensionsOf(const std::string& name) const {
     const auto it = host_.functionObjectDimensions.find(name);
     if (it != host_.functionObjectDimensions.end()) return it->second;
+    // An old-time level "<field>_0" has the field's dimensions.
+    if (name.size() > 2 && name.compare(name.size() - 2, 2, "_0") == 0)
+        return dimensionsOf(name.substr(0, name.size() - 2));
     const io::Case& c = host_.caseRef();
     if (c.hasField(name, host_.startTimeName())) {
-        const io::DimensionSet d = readStartField(name).dimensions;
+        // (Dimensions only: after adaptive refinement the start time's
+        // file no longer fits the mesh.)
+        const io::DimensionSet d = c.readFieldDimensions(name, host_.startTimeName());
         host_.functionObjectDimensions[name] = d;
         return d;
     }
@@ -528,13 +539,14 @@ struct FunctionObjectList::Item {
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
     bool atStart = false;  // OpenFOAM 13 executeAtStart
+    bool exactEnd = false;  // OpenFOAM 13/14: active while time <= endTime
     // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
     // timeAndTrigger (read when triggerStart is given).
     enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
     long long triggerStart = std::numeric_limits<int>::max(), triggerEnd = std::numeric_limits<int>::max();
     // OpenFOAM's timeControl::active: half a time step either side.
     bool active(double t, double dt, long long triggeri) const {
-        const bool inTime = t >= timeStart - 0.5 * dt && t <= timeEnd + 0.5 * dt;
+        const bool inTime = t >= timeStart - 0.5 * dt && t <= timeEnd + (exactEnd ? 0.0 : 0.5 * dt);
         const bool inTrigger = triggeri >= triggerStart && triggeri <= triggerEnd;
         switch (mode) {
             case Mode::trigger:
@@ -649,11 +661,12 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         }
         if (!fo) {
             markAllUsed(d);
-            std::string avail;
-            for (const auto& t : availableTypes()) avail += (avail.empty() ? "" : ", ") + t;
-            io::notices().ignored(
-                file, "functions/" + name,
-                "function object type " + type + " is not implemented and is not run (implemented: " + avail + ")");
+            // The implemented types closest to the name, not all ~180.
+            const std::string avail = io::closestNames(type, availableTypes());
+            io::notices().ignored(file, "functions/" + name,
+                                  "function object type " + type + " is not implemented and is not run (" +
+                                      (avail.empty() ? std::string() : "closest: " + avail + "; ") +
+                                      "docs/function-objects.md lists the implemented types)");
             continue;
         }
         auto item = std::make_unique<Item>();
@@ -663,8 +676,19 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         // In user time (crank-angle degrees on engines), as in OpenFOAM.
         item->executeControl.toTime(host_);
         item->writeControl.toTime(host_);
-        if (d.readIfPresent("timeStart", item->timeStart)) item->timeStart = host_.userTimeToTime(item->timeStart);
-        if (d.readIfPresent("timeEnd", item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
+        // OpenFOAM 13/14 name the window startTime and endTime, and only a
+        // function object with an execute or write control has one (the
+        // others are not wrapped in a timeControl); v1912 and v2412 name it
+        // timeStart and timeEnd.
+        const bool foundation = io::foundationDialect();
+        const bool windowed = !foundation || d.found("executeControl") || d.found("writeControl") ||
+                              d.found("outputControl");
+        const char* startKey = foundation ? "startTime" : "timeStart";
+        const char* endKey = foundation ? "endTime" : "timeEnd";
+        if (windowed && d.readIfPresent(startKey, item->timeStart))
+            item->timeStart = host_.userTimeToTime(item->timeStart);
+        if (windowed && d.readIfPresent(endKey, item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
+        item->exactEnd = foundation;
         if (label ts = 0; d.readIfPresent("triggerStart", ts)) {
             item->triggerStart = ts;
             if (label te = 0; d.readIfPresent("triggerEnd", te)) item->triggerEnd = te;
@@ -690,7 +714,8 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     // OpenFOAM 13 functionObjectList::start: execute and write once (not
     // in -postProcess, which executes once per selected time).
     for (auto& it : items_)
-        if (start && it->atStart && !host_.postProcessing()) {
+        if (start && it->atStart && !host_.postProcessing() &&
+            it->active(host_.time(), host_.deltaT(), host_.triggerIndex)) {
             it->fo->execute();
             it->fo->write();
         }
@@ -725,33 +750,36 @@ void FunctionObjectList::execute() {
         }
     }
     for (auto& it : items_) it->fo->afterStep();
-    if (host_.writeTime()) writeState();
+    if (host_.writeTime() && host_.writesState()) writeState();
 }
 
 void FunctionObjectList::writeState() const {
     std::string body;
-    if (host_.triggerIndex != std::numeric_limits<int>::min())
+    // (v2412 adds triggerIndex when it is first set, after the entries
+    // there by then; v1912 order kept.)
+    const bool triggerLast = io::v2412Dialect();
+    if (host_.triggerIndex != std::numeric_limits<int>::min() && !triggerLast)
         body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     // v2412 keeps every object's results in one dictionary, under the sha1
-    // of "results", placed where the first object with results is.
+    // of "results". It appears at the first execution: after the
+    // dictionaries made at construction, before those written at write
+    // times. (Entries are separated by blank lines.)
+    std::vector<std::string> parts;
+    for (const auto& it : items_)
+        if (it->fo->stateAtConstruction())
+            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
     std::string results;
-    std::size_t resultsAt = std::string::npos;
-    for (const auto& it : items_) {
-        const std::string r = it->fo->resultsEntry();
-        if (!r.empty()) {
-            if (resultsAt == std::string::npos) {
-                if (!body.empty()) body += "\n";
-                resultsAt = body.size();
-            }
-            results += r;
-        }
-        const std::string e = it->fo->stateEntry();
-        if (e.empty()) continue;
+    for (const auto& it : items_) results += it->fo->resultsEntry();
+    if (!results.empty()) parts.push_back("cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
+    for (const auto& it : items_)
+        if (!it->fo->stateAtConstruction())
+            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
+    if (host_.triggerIndex != std::numeric_limits<int>::min() && triggerLast)
+        parts.push_back("triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n");
+    for (const std::string& e : parts) {
         if (!body.empty()) body += "\n";
         body += e;
     }
-    if (resultsAt != std::string::npos)
-        body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
     // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
     // write time; OpenFOAM 13 keeps no such dictionary.
     // (Decomposed runs: every processor writes the same dictionary.)
@@ -939,6 +967,7 @@ std::vector<std::string> availableTypes() {
                                   "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "phaseScalarTransport",
                                   "electricPotential",
                                   "graphFunctionObject",
                                   "foamReport",
@@ -973,6 +1002,7 @@ std::vector<std::string> availableTypes() {
                                   "turbulenceFields",
                                   "uniform (OpenFOAM 13)",
                                   "valueAverage",
+                                  "binField",
                                   "volFieldValue",
                                   "vorticity",
                                   "vtkCloud",
@@ -1026,6 +1056,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "vtkWrite") return std::make_unique<VtkWrite>(host, name, dict);
     if (type == "setFlow") return std::make_unique<SetFlow>(host, name, dict);
     if (type == "valueAverage") return std::make_unique<ValueAverage>(host, name, dict);
+    if (type == "binField") return std::make_unique<BinField>(host, name, dict);
     if (type == "writeDictionary") return std::make_unique<WriteDictionary>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
     if (type == "multiphaseInterHtcModel") return std::make_unique<HeatTransferCoeff>(host, name, dict, true);
@@ -1048,6 +1079,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "multiply")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "heatFlux" && io::foundationDialect()) return std::make_unique<HeatFlux13>(host, name, dict);
     if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
         return std::make_unique<SpecieFlux13>(host, name, dict, type);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
@@ -1106,6 +1138,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
         return std::make_unique<MultiValveEngineState13>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
+    if (type == "phaseScalarTransport" && io::foundationDialect())
+        return std::make_unique<PhaseScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
     if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
     if (type == "foamReport") return std::make_unique<FoamReport>(host, name, dict);

@@ -26,8 +26,8 @@ void mapping(const std::vector<double>& phi, std::vector<double>& R, std::vector
 }
 }  // namespace
 
-// The table of OpenFOAM 13 and 14 cases (Settings::pope1997).
-static void pope1997() {
+// The record keeping, and the dense helpers.
+static void records() {
     // A = U diag(w) V^T, and L L^T = B^T B
     const std::vector<double> a0 = {3, 1e-9, 2, 0, 5e-7, 1, 4, 0, -2};
     std::vector<double> U = a0, w, V, B = a0, L;
@@ -49,7 +49,7 @@ static void pope1997() {
         }
     // rows of very different size: the pivots follow the row scale
     std::vector<double> m = {1, 1e6, 0, 2, 3, 1, 0, 1, 1e-3}, inv = m;
-    CHECK(isat::invertScaled(3, inv));
+    CHECK(isat::invert(3, inv));
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j) {
             double s = 0;
@@ -57,15 +57,13 @@ static void pope1997() {
             CHECK_NEAR(s, i == j ? 1.0 : 0.0, 1e-9);
         }
     std::vector<double> singular = {1, 2, 2, 4};
-    CHECK(!isat::invertScaled(2, singular));
+    CHECK(!isat::invert(2, singular));
 
     // Two mass fractions and the time step; the identity mapping, so that
     // every linear approximation is exact and the EOA a sphere of radius 1e-3.
     isat::Settings s;
     s.tolerance = 1e-3;
     s.scale = {1, 1, 1};
-    s.pope1997 = true;
-    s.maxSecondary = 0;
     s.errorDims = 2;
     s.maxGrowth = 2;
     s.maxLifeTime = 2;
@@ -136,39 +134,10 @@ static void pope1997() {
 }
 
 static void run() {
-    // dense helpers
-    {
-        std::vector<double> a = {4, 1, 0, 1, 3, 1, 0, 1, 2}, w, V;
-        const std::vector<double> a0 = a;
-        isat::symmetricEigen(3, a, w, V);
-        for (int k = 0; k < 3; ++k)  // a0 v = w v
-            for (int i = 0; i < 3; ++i) {
-                double s = 0;
-                for (int j = 0; j < 3; ++j) s += a0[i * 3 + j] * V[j * 3 + k];
-                CHECK_NEAR(s, w[k] * V[i * 3 + k], 1e-12);
-            }
-        std::vector<double> L;
-        CHECK(isat::cholesky(3, a0, L));
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) {
-                double s = 0;
-                for (int k = 0; k < 3; ++k) s += L[i * 3 + k] * L[j * 3 + k];
-                CHECK_NEAR(s, a0[i * 3 + j], 1e-12);
-            }
-        std::vector<double> inv = a0;
-        CHECK(isat::invert(3, inv));
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) {
-                double s = 0;
-                for (int k = 0; k < 3; ++k) s += a0[i * 3 + k] * inv[k * 3 + j];
-                CHECK_NEAR(s, i == j ? 1.0 : 0.0, 1e-12);
-            }
-        std::vector<double> notPd = {1, 2, 2, 1};
-        CHECK(!isat::cholesky(2, notPd, L));
-    }
     isat::Settings s;
     s.tolerance = 1e-3;
     s.scale = {1, 1};
+    s.errorDims = 2;
     s.maxGrowth = 3;
     isat::Table t(2, s);
     std::vector<double> phi = {0.1, 0.2}, R, A, out(2);
@@ -202,7 +171,7 @@ static void run() {
     phi = {0.1, 0.2};
     CHECK(t.retrieve(phi.data(), out.data()));  // the first leaf, through the cutting plane
     CHECK_NEAR(out[1], R[1], 1e-15);
-    // leaves unused for longer than maxLifeTime are dropped
+    // leaves older than maxLifeTime are dropped
     isat::Settings s2 = s;
     s2.maxLifeTime = 2;
     isat::Table t2(2, s2);
@@ -210,7 +179,28 @@ static void run() {
     for (int k = 0; k < 4; ++k) t2.update();
     CHECK(t2.nLeafs() == 0);
     CHECK(!t2.retrieve(phi.data(), out.data()));
-    pope1997();
+    // a full table drops its worn-out record and then balances the chain that
+    // records added in order make
+    isat::Settings s3 = s;
+    s3.maxGrowth = 1;
+    s3.maxLeafs = 12;
+    s3.maxDepthFactor = 1.5;
+    s3.minBalanceThreshold = 4;
+    isat::Table t3(2, s3);
+    const auto put = [&](double x) {
+        const std::vector<double> p = {x, 0.2};
+        std::vector<double> Rp, Ap;
+        CHECK(!t3.retrieve(p.data(), out.data()));
+        mapping(p, Rp, Ap);
+        return t3.add(p.data(), Rp.data(), Ap.data(), nullptr);
+    };
+    CHECK(put(0.1) == 0);
+    CHECK(put(0.103) == 1);  // its only growth
+    for (int k = 1; k < 12; ++k) CHECK(put(0.1 + 0.2 * k) == 0);
+    CHECK(t3.nLeafs() == 12 && t3.depth() == 11);
+    CHECK(put(5.0) == 0);
+    CHECK(t3.nLeafs() == 12 && t3.depth() <= 6);
+    records();
 }
 
 VELA_TEST_MAIN(run)

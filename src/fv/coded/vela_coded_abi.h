@@ -187,6 +187,9 @@ struct VelaCodedContext {
     const double* points0;
     const double* points;
     double* newPoints;
+    // Function objects: each patch's first face in OpenFOAM's face
+    // numbering (surfaceScalarField::boundaryField()); null elsewhere.
+    const long* patchFaceStart;
 };
 }
-#define VELA_CODED_ABI 11
+#define VELA_CODED_ABI 12
