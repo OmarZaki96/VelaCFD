@@ -231,6 +231,10 @@ reactSectorSplit() {  # cell interpolation, the cyclic split into processorCycli
     sed -i '/interpolationSchemes/,/}/s/U               cellPoint;/U               cell;/' "$c/constant/reactingCloud1Properties"
     mesh "$c"; decompose "$c"; endAt "$c" 0.1; run "$c" log.run1 par; endAt "$c" 0.15; run "$c" log.run2 par
 }
+reactAmi() {  # reactingParcelFoam box, parcels through an internal cyclicAMI
+    local c; c=$(fresh reactAmi reactami)
+    mesh "$c"; run "$c" log.run
+}
 mppicDefault() {
     local c; c=$(fresh mppicDefault mppic)
     sed -i '/averagingMethod dual;/d' "$c/constant/kinematicCloudProperties"
@@ -307,6 +311,8 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
             store "$WORK/reactSectorSplit/reactsector/processor$p/$t" "reactSectorSplit/processor$p/$t" reactingCloud1
         done
     done
+    reactAmi
+    for t in 0.1 0.2; do store "$WORK/reactAmi/reactami/$t" "reactAmi/$t" reactingCloud1; done
     mkdir -p "$REF/reactSectorField/0.15"
     for f in U T; do
         python3 -c 'import re, sys; print(re.sub(r"(?<![\w.])[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", lambda m: "%.13g" % float(m.group(0)), open(sys.argv[1]).read()), end="")' \
@@ -510,6 +516,25 @@ if command -v mpirun > /dev/null; then
             check "  t = $t processor$p" "$WORK/reactSectorSplit/reactsector/processor$p/$t" "$REF/reactSectorSplit/processor$p/$t"
         done
     done
+fi
+
+echo "== reactingParcelFoam box, parcels crossing an internal cyclicAMI, serial"
+reactAmi
+for t in 0.1 0.2; do check "  t = $t parcels" "$WORK/reactAmi/reactami/$t" "$REF/reactAmi/$t"; done
+if command -v mpirun > /dev/null; then
+    # OpenFOAM (Cloud::checkPatches) refuses a cloud when an AMI's sides
+    # are not on one processor; Vela used to drop the parcels reaching it.
+    echo "== reactingParcelFoam box, the cyclicAMI split between 2 processors: refused"
+    c=$(fresh reactAmiSplit reactami)
+    sed -i 's/n (2 1 1);/n (1 1 2);/' "$c/system/decomposeParDict"
+    mesh "$c"; decompose "$c"
+    if (cd "$c" && $MPIRUN -np 2 "$VELA" -parallel > log.run 2>&1 < /dev/null); then
+        echo "    FAIL: the run went on"; fail=1
+    elif grep -q "unsupported \[decomposePar\]: particle tracking across cyclicAMI patches" "$c/log.run"; then
+        echo "    PASS (refused)"
+    else
+        tail -5 "$c/log.run"; echo "    FAIL: not the refusal"; fail=1
+    fi
 fi
 
 echo "== must-fail control: cell interpolation against the cellPoint reference"

@@ -188,6 +188,27 @@ void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh&
         recv[static_cast<std::size_t>(f - pm.nInternalFaces())] =
             k < k1 ? cp.donorFaces[static_cast<std::size_t>(k)] : -1;
     }
+    if (parallel::active()) {
+        // Cloud::checkPatches (v1912 on): OpenFOAM refuses a cloud on a
+        // mesh with a cyclicAMI whose two sides are not all on one processor
+        // (AMI singlePatchProc -1, distributed()); before, Vela lost the
+        // parcels that reached one.
+        for (std::size_t i = 0; i < pm.patches.size(); ++i) {
+            const Patch& pt = pm.patches[i];
+            if (pt.type != "cyclicAMI") continue;
+            const auto nbIt = std::find_if(pm.patches.begin(), pm.patches.end(),
+                                           [&](const Patch& q) { return q.name == pt.coupling.neighbourPatch; });
+            const long long nA = pt.size, nB = nbIt != pm.patches.end() ? nbIt->size : 0;
+            const long long NA = parallel::sum(nA), NB = parallel::sum(nB);
+            const bool single = parallel::any(NA + NB > 0 && nA == NA && nB == NB);
+            if (!single)
+                io::refuse("decomposePar",
+                           "particle tracking across cyclicAMI patches (" + pt.name +
+                               ") works only when one processor holds the whole couple, as in OpenFOAM: decompose "
+                               "with the AMI patches on one processor (for example with a singleProcessorFaceSets "
+                               "constraint)");
+        }
+    }
     tm.setAmiReceive(recv);
     // v2412: every face of the addressing (pointFace rays them in order),
     // and which side owns the couple (the lower patch index).
