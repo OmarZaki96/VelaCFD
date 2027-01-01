@@ -19,7 +19,7 @@ jobs:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { sparse-checkout: ci/gpu }
       - name: Terminate stale CI pods
         run: |

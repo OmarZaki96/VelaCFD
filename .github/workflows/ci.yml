@@ -53,7 +53,7 @@ jobs:
       # compile from scratch and save the cache.
       - name: Restore compiler cache (pull requests)
         if: github.event_name != 'push'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: ccache-cpu-${{ matrix.compiler }}-${{ matrix.precision }}-${{ github.run_id }}
@@ -78,7 +78,7 @@ jobs:
           ccache --show-stats
       - name: Save compiler cache (main)
         if: github.event_name == 'push'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: ccache-cpu-${{ matrix.compiler }}-${{ matrix.precision }}-${{ github.run_id }}
@@ -160,7 +160,7 @@ jobs:
       # compile from scratch and save the cache.
       - name: Restore compiler cache (pull requests)
         if: github.event_name != 'push'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: ccache-cuda-${{ matrix.cuda }}-${{ github.run_id }}
@@ -187,7 +187,7 @@ jobs:
           ccache --show-stats
       - name: Save compiler cache (main)
         if: github.event_name == 'push'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: ccache-cuda-${{ matrix.cuda }}-${{ github.run_id }}
@@ -211,7 +211,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y ccache zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
       - name: Restore compiler cache (pull requests)
         if: github.event_name != 'push'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: ccache-gates-${{ github.run_id }}
@@ -228,7 +228,7 @@ jobs:
           ccache --show-stats
       - name: Save compiler cache (main)
         if: github.event_name == 'push'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: ccache-gates-${{ github.run_id }}
@@ -237,7 +237,7 @@ jobs:
         run: |
           python3 ci/docs/features.py build/vela --check \
             || echo "::warning file=docs/features.md::docs/features.md is out of date; run python3 ci/docs/features.py build/vela"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: gates-build
           # vela and the per-solver executables (velaSimple, ...) the gates
@@ -267,7 +267,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Restore the OpenFOAM packages
         id: of-debs
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
@@ -279,7 +279,7 @@ jobs:
       - name: Save the OpenFOAM packages (main)
         if: github.event_name == 'push' && steps.of-debs.outputs.cache-hit != 'true'
         continue-on-error: true  # parallel shards race to save the same key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
@@ -288,7 +288,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet vtk
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: gates-build
           path: build
@@ -297,7 +297,7 @@ jobs:
         # unchanged (ci/openfoam-gates/of_cache.py); runs on main always run
         # OpenFOAM and save fresh results.
         if: github.event_name != 'push'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-${{ matrix.shard }}-${{ github.run_id }}
@@ -317,7 +317,7 @@ jobs:
         run: python3 ci/openfoam-gates/of_cache.py stats "$RUNNER_TEMP/of-cache"
       - name: Save OpenFOAM results (main)
         if: always() && github.event_name == 'push'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-${{ matrix.shard }}-${{ github.run_id }}
@@ -353,7 +353,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Restore the OpenFOAM packages
         id: of-debs
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
@@ -365,11 +365,11 @@ jobs:
       - name: Save the OpenFOAM packages (main)
         if: github.event_name == 'push' && steps.of-debs.outputs.cache-hit != 'true'
         continue-on-error: true  # parallel shards race to save the same key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: gates-build
           path: build
@@ -383,7 +383,7 @@ jobs:
         # (ci/openfoam-gates/of_cache.py is part of the key: an exact hit
         # whose entries no longer match would never be saved again).
         id: of-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-collisions-pinned-${{ env.VELA_OF_CACHE_SALT }}-${{ hashFiles('tests/lagrangian/collision_validation.sh', 'ci/openfoam-gates/of_cache.py') }}
@@ -405,7 +405,7 @@ jobs:
         # Pinned only once main passes against them; until then each run on
         # main runs OpenFOAM afresh.
         if: success() && github.event_name == 'push' && steps.of-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-collisions-pinned-${{ env.VELA_OF_CACHE_SALT }}-${{ hashFiles('tests/lagrangian/collision_validation.sh', 'ci/openfoam-gates/of_cache.py') }}
@@ -424,7 +424,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Restore the OpenFOAM packages
         id: of-debs
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
@@ -436,11 +436,11 @@ jobs:
       - name: Save the OpenFOAM packages (main)
         if: github.event_name == 'push' && steps.of-debs.outputs.cache-hit != 'true'
         continue-on-error: true  # parallel shards race to save the same key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: gates-build
           path: build
@@ -450,7 +450,7 @@ jobs:
         # unchanged (ci/openfoam-gates/of_cache.py); runs on main always run
         # OpenFOAM and save fresh results.
         if: github.event_name != 'push'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-dpm-${{ github.run_id }}
@@ -478,7 +478,7 @@ jobs:
         run: python3 ci/openfoam-gates/of_cache.py stats "$RUNNER_TEMP/of-cache"
       - name: Save OpenFOAM results (main)
         if: always() && github.event_name == 'push'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-dpm-${{ github.run_id }}
@@ -496,7 +496,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Restore the OpenFOAM packages
         id: of-debs
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
@@ -508,11 +508,11 @@ jobs:
       - name: Save the OpenFOAM packages (main)
         if: github.event_name == 'push' && steps.of-debs.outputs.cache-hit != 'true'
         continue-on-error: true  # parallel shards race to save the same key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: gates-build
           path: build
@@ -522,7 +522,7 @@ jobs:
         # unchanged (ci/openfoam-gates/of_cache.py); runs on main always run
         # OpenFOAM and save fresh results.
         if: github.event_name != 'push'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-adjoint-${{ github.run_id }}
@@ -541,7 +541,7 @@ jobs:
         run: python3 ci/openfoam-gates/of_cache.py stats "$RUNNER_TEMP/of-cache"
       - name: Save OpenFOAM results (main)
         if: always() && github.event_name == 'push'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/of-cache
           key: of-results-adjoint-${{ github.run_id }}

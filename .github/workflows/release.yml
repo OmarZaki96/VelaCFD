@@ -225,7 +225,7 @@ jobs:
           done
           echo "Windows and Linux cavity results are identical"
           mkdir -p cavity-ref && cp -r "$cav" cavity-ref/case && cp -r lin/0.5 cavity-ref/linux-0.5
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cavity-linux
           path: cavity-ref
@@ -253,7 +253,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: cavity-linux
           path: ref
