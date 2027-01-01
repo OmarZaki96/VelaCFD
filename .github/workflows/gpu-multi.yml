@@ -49,7 +49,7 @@ jobs:
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build VelaCFD (CUDA + MPI)
         run: |
           apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev libopenmpi-dev python3
@@ -78,7 +78,7 @@ jobs:
           cp /opt/vela/build/tests/test_processor_halo /opt/vela/build/tests/test_distributed_solvers $p/tests/
           mv /opt/vela/cases $p/cases
           tar -C $p -czf vela-multi.tgz bin tests lib cases && ls -la vela-multi.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: vela-multi, path: vela-multi.tgz, retention-days: 1, compression-level: 0 }
 
   gpu:
@@ -91,9 +91,9 @@ jobs:
       RP: ci/gpu/runpod.py
       NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { sparse-checkout: ci/gpu }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: vela-multi }
 
       - name: Launch pod
@@ -147,7 +147,7 @@ jobs:
           echo "== Summary"; cat results/summary.txt || true
           for f in results/*.log; do echo "==== RAW $(basename "$f")"; cat "$f"; done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.launch.outputs.id != ''
         with: { name: multi-results, path: results, retention-days: 14, if-no-files-found: ignore }
 

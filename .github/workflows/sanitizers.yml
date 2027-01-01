@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Restore the OpenFOAM packages
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
@@ -89,7 +89,7 @@ jobs:
           else
             echo "no AddressSanitizer reports"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: asan-reports
@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Restore the OpenFOAM packages
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
@@ -136,7 +136,7 @@ jobs:
           else
             echo "no ThreadSanitizer reports"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: tsan-reports

@@ -93,7 +93,7 @@ jobs:
     # vela_alt_refs adds one build per ref (no GPU is rented while it runs).
     timeout-minutes: 330
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # BIN=pkg-<tag> runs (a release's CUDA .deb): stop before anything is
       # built or rented if this branch's run.sh cannot install packages or
       # the release has no CUDA .deb with a checksum.
@@ -193,7 +193,7 @@ jobs:
           done
           mv /opt/vela/cases /opt/vela/pkg/cases
           tar -C /opt/vela/pkg -czf vela-build.tgz $dirs cases && ls -la vela-build.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: vela-build, path: vela-build.tgz, retention-days: 1, compression-level: 0 }
 
   build-brae:
@@ -209,7 +209,7 @@ jobs:
     steps:
       - name: Restore cached brae build
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: brae-bundle.tgz
           key: brae-${{ env.BRAE_COMMIT }}-cuda13.0.2-sm80-v2
@@ -233,7 +233,7 @@ jobs:
             grep -E '/cuda|lib(cu|nv)[^/]*$' | grep -vE 'libcuda\.so|libnvidia-' | xargs -r -I{} cp -L {} $p/lib/
           { echo "brae $BRAE_COMMIT built with $(nvcc --version | tail -1)"; ls -la $p/bin $p/lib; } | tee $p/BUILD_INFO
           tar -C $p -czf brae-bundle.tgz bin lib BUILD_INFO && ls -la brae-bundle.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: brae-bundle, path: brae-bundle.tgz, retention-days: 1, compression-level: 0 }
 
   # SPUMA (GPL, unmodified, only built and run) for the full benchmark. A full
@@ -245,17 +245,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { sparse-checkout: ci/gpu }
       - name: Restore SPUMA bundle
         id: bundle
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: spuma-bundle.tgz
           key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-haswell-v2
       - name: Restore partial build
         if: steps.bundle.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: spuma-src
           key: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
@@ -280,7 +280,7 @@ jobs:
       # compiling) keeps what it compiled, so the next dispatch continues.
       - name: Save partial build
         if: always() && steps.build.outputs.rc != '' && steps.build.outputs.rc != '0'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: spuma-src
           key: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
@@ -291,11 +291,11 @@ jobs:
           exit 1
       - name: Save SPUMA bundle
         if: steps.build.outputs.rc == '0'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: spuma-bundle.tgz
           key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-haswell-v2
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: spuma-bundle, path: spuma-bundle.tgz, retention-days: 1, compression-level: 0 }
 
   gpu:
@@ -313,13 +313,13 @@ jobs:
       NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
       PK: ci/gpu/packet.py
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { sparse-checkout: ci/gpu }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: vela-build }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: brae-bundle }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: needs.build-spuma.result == 'success'
         with: { name: spuma-bundle }
 
@@ -411,7 +411,7 @@ jobs:
           cat results/package-check
           ! grep -q '^FAIL' results/package-check || { echo "::error::a package check failed (see above)"; exit 1; }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.launch.outputs.id != ''
         with: { name: compare-results, path: results, retention-days: 14, if-no-files-found: ignore }
 
@@ -445,8 +445,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { name: compare-results, path: results }
       - name: Rerun the kept cases on the CPU and compare
         run: |
