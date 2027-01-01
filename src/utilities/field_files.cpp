@@ -111,8 +111,11 @@ const char* listType(int nc, const io::Token& t) {
     }
 }
 
+std::string emptyListText(const char* type, bool binary);
+
 std::string listText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
-    if (v.empty()) return "nonuniform List<" + std::string(type) + "> 0()";
+    // (An empty list as the release writes it: "nonuniform 0()" before v2006.)
+    if (v.empty()) return emptyListText(type, opts.binary);
     std::string s = "nonuniform List<" + std::string(type) + "> ";
     std::string list;
     io::appendScalarList(list, v.data(), v.size() / nc, nc, opts);
@@ -898,7 +901,7 @@ void writeFunction1Esi2412(const io::Dictionary& d, const std::string& key, int 
 
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
                     const std::string& where, const io::WriteOptions* wo) {
-    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+    if (io::esiSince(2106)) {
         // (csvFile: v2412 writes the v1912 form, "csvFile" and its Coeffs.)
         const io::Entry* fe = d.findEntry(key, false, false);
         const std::string ft = !fe            ? ""
@@ -1183,7 +1186,8 @@ void writePatchFunction1Esi2412(const io::Dictionary& d, const std::string& key,
         if (!ts[0].isWord() || ts[0].isWord("constant") || ts[0].isWord("uniform")) {
             std::vector<double> c = constantOf(ts, nc);
             if (c.empty()) io::refuse(tool, at + ": PatchFunction1 value other than one uniform value");
-            if (size == 0) c.assign(static_cast<std::size_t>(nc), 0.0);
+            // (Zero on a patch without faces before v2112: nothing read.)
+            if (size == 0 && !io::esiSince(2112)) c.assign(static_cast<std::size_t>(nc), 0.0);
             out.setText(key, "constant " + numbersText(c, nc == 1, precision));
             return;
         }
@@ -1264,7 +1268,8 @@ const std::string& writtenFormMeshName() { return meshNameSlot(); }
 
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
-                 const std::vector<double>* deltaCoeffs) {
+                 const std::vector<double>* deltaCoeffs,
+                 bool dictionaryOnly, bool reevaluate) {
     if (finiteVolumeTypes().count(pd.type)) dropTrailingTokens(pd, nc);
     io::Dictionary& d = pd.dict;
     if (io::foundationDialect()) {
@@ -1441,6 +1446,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         {"cyclic", {{}, nullptr, false}},
         {"fixedGradient", {{{"gradient", K::keep, ""}}, nullptr, false}},
         {"uniformFixedValue", {{{"uniformValue", K::func1, ""}}, "uniformValue"}},
+        // (psi: written unless it is "psi", so the thermo:psi default too)
+        {"inletOutletTotalTemperature",
+         {{{"U", K::ifDiff, "U"},
+           {"phi", K::ifDiff, "phi"},
+           {"psi", K::always, "thermo:psi"},
+           {"gamma", K::keep, ""},
+           {"T0", K::keep, ""}},
+          "T0"}},
         {"totalTemperature",
          {{{"U", K::ifDiff, "U"},
            {"phi", K::ifDiff, "phi"},
@@ -1534,13 +1547,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 (!e->stream()[0].isWord() || e->stream()[0].isWord("constant") || e->stream()[0].isWord("uniform") ||
                  e->stream()[0].isWord("nonuniform"))) {
                 // A PatchFunction1 ConstantField: written `constant X`; read on a
-                // patch without faces it is Zero (nothing is read).
+                // patch without faces it is Zero (nothing is read) before
+                // v2112 (from v2112 the uniform value is read whatever the size).
                 const io::TokenList& ts = e->stream();
                 if (ts[0].isWord("nonuniform")) io::refuse(tool, where + ": uniformValue nonuniform");
                 const std::size_t from = ts[0].isWord() ? 1 : 0;
                 io::TokenList c{io::Token::makeWord("constant")};
                 std::vector<double> v;
-                if (size == 0) {
+                if (size == 0 && !io::esiSince(2112)) {
                     v.assign(static_cast<std::size_t>(nc), 0.0);
                 } else {
                     if (!(nc == 1 ? ts.size() == from + 1 && ts[from].isNumber()
@@ -1638,13 +1652,13 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         // constant uniformValue. (The dictionary constructor with a constant
         // is still re-evaluated here.)
         const std::string tl = tool;
-        const bool mappingTool = tl == "decomposePar" || tl == "redistributePar";
+        const bool mappingTool =
+            tl == "decomposePar" || tl == "redistributePar" || tl == "subsetMesh" || dictionaryOnly;
         const bool evaluated =
             !has("value") || (t == "uniformFixedValue" && (io::foundationDialect() || (f1Constant && !mappingTool)));
         if (!f1Value.empty() && evaluated)
             setValue(fill(f1Value));
-        else if (!has("value") && (t == "inletOutlet" || t == "outletInlet") && !io::foundationDialect() &&
-                 io::esiVersion() >= 2412)
+        else if (!has("value") && (t == "inletOutlet" || t == "outletInlet") && io::esiSince(2306))
             // v2412 starts these from the cell values next to the patch
             // (extrapolateInternal); v1912 and OpenFOAM 13 from inletValue.
             setValue(pi);
@@ -1909,28 +1923,28 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.valueInPlace = true;
         return;
     }
-    if (t == "mappedField" && !io::foundationDialect() && io::esiVersion() >= 2412) {
-        // v2412 mappedFieldFvPatchField::write: mappedPatchBase::write
-        // (sampleMode, sampleRegion and samplePatch when set, no offset for
-        // a collocated nearestPatchFace), mappedPatchFieldBase::write (field
-        // only when it is not the field's own name, setAverage/average only
-        // when set), then the value.
+    if (t == "mappedField" && io::esiSince(2106)) {
+        // ESI mappedFieldFvPatchField::write (from v2106): mappedPatchBase::
+        // write (sampleMode, sampleRegion and samplePatch when set, then
+        // offsetMode and offset unless a collocated nearestPatchFace),
+        // mappedPatchFieldBase::write (field, from v2206 only when it is not
+        // the field's own name; setAverage/average only when set;
+        // interpolationScheme for nearestCell), then the value.
         const std::string mode = d.get<std::string>("sampleMode");
-        if (mode != "nearestPatchFace")
-            io::refuse(tool, where + ": mappedField sampleMode " + mode + " in a v2412 case");
+        if (mode != "nearestPatchFace" && mode != "nearestCell")
+            io::refuse(tool, where + ": mappedField sampleMode " + mode + " in an ESI case");
         for (const char* k : {"sampleWorld", "sampleDatabase", "coupleGroup", "offsets", "distance"})
             if (has(k)) io::refuse(tool, where + ": mappedField with " + k + " in a v2412 case");
         if (has("offsetMode") && d.get<std::string>("offsetMode") != "uniform")
             io::refuse(tool, where + ": mappedField offsetMode " + d.get<std::string>("offsetMode"));
+        std::vector<double> off = {0, 0, 0};
         if (has("offset")) {
-            const std::vector<double> off = d.get<std::vector<double>>("offset");
-            if (off.size() != 3 || off[0] != 0 || off[1] != 0 || off[2] != 0)
-                io::refuse(tool, where + ": mappedField with a non-zero offset in a v2412 case");
+            off = d.get<std::vector<double>>("offset");
+            if (off.size() != 3) throw std::runtime_error(where + ": offset: not a vector");
         }
-        bool setAverage = false;
-        if (has("setAverage") && !io::parseSwitch(d.get<std::string>("setAverage"), setAverage))
-            throw std::runtime_error(where + ": setAverage: not a switch");
-        if (setAverage) io::refuse(tool, where + ": mappedField with setAverage in a v2412 case");
+        const bool collocated = mode == "nearestPatchFace" && off[0] == 0 && off[1] == 0 && off[2] == 0;
+        if (d.getOrDefault<bool>("setAverage", false))
+            io::refuse(tool, where + ": mappedField with setAverage in an ESI case");
         io::Dictionary out;
         out.setText("type", t);
         if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
@@ -1943,11 +1957,50 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         out.setText("sampleRegion", sr);
         if (has("samplePatch") && !d.get<std::string>("samplePatch").empty())
             out.setText("samplePatch", d.get<std::string>("samplePatch"));
-        if (has("field") && d.get<std::string>("field") != fieldName) out.setText("field", d.get<std::string>("field"));
+        if (!collocated) {
+            out.setText("offsetMode", "uniform");
+            out.set("offset", d.lookupStream("offset"));
+        }
+        const std::string fn = has("field") ? d.get<std::string>("field") : fieldName;
+        if (fn != fieldName || !io::esiSince(2206)) out.setText("field", fn);
+        if (mode == "nearestCell")
+            out.setText("interpolationScheme",
+                        has("interpolationScheme") ? d.get<std::string>("interpolationScheme") : "cell");
         if (!has("value")) io::refuse(tool, where + ": mappedField without a value");
         out.set("value", d.lookupStream("value"));
         d = std::move(out);
         pd.valueInPlace = true;
+        return;
+    }
+    if (t == "fixedProfile") {
+        // The dictionary constructor evaluates the profile (every version):
+        // a constant one gives every face its value.
+        const io::Entry* pe = d.findEntry("profile", false, false);
+        const std::vector<double> c = pe && pe->isStream() ? constantOf(pe->stream(), nc) : std::vector<double>{};
+        if (!c.empty())
+            setValue(fill(c));
+        else if (has("value"))
+            io::notices().approximated(where, "value",
+                                       "fixedProfile with a non-constant profile: value kept as read (OpenFOAM "
+                                       "evaluates the profile at the face centres)");
+        else
+            io::refuse(tool, where + ": fixedProfile without a value and with a non-constant profile");
+    }
+    if (t == "partialSlip" && !io::foundationDialect()) {
+        // partialSlipFvPatchField::write (v1912, ESI): refValue (zero unless
+        // given), valueFraction; v2106+ writeValue adds the value.
+        if (d.getOrDefault<bool>("writeValue", false)) io::refuse(tool, where + ": partialSlip with writeValue");
+        const std::vector<double> ref =
+            has("refValue") ? entryValues("refValue")
+                            : std::vector<double>(static_cast<std::size_t>(size) * static_cast<std::size_t>(nc), 0.0);
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        setFieldEntry(out, "refValue", ref, nc, ltype, wo, size > 0);
+        out.set("valueFraction", d.lookupStream("valueFraction"));
+        d = std::move(out);
+        pd.hasValue = false;
         return;
     }
     if (t == "surfaceNormalFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
@@ -1991,7 +2044,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.trailing = std::move(rest);
         return;
     }
-    if (t == "turbulentDFSEMInlet" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+    if (t == "turbulentDFSEMInlet" && !io::foundationDialect() && io::esiVersion() >= 2106) {  // (v2412 form from v2106)
         // turbulentDFSEMInletFvPatchVectorField::write: delta, the scalars
         // and nCellPerEddy/writeEddies when not the default, the U, R and L
         // PatchFunction1s, then the value.
@@ -2020,7 +2073,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         d = std::move(out);
         return;
     }
-    if (t == "turbulentDigitalFilterInlet" && !io::foundationDialect() && io::esiVersion() >= 2412 &&
+    if (t == "turbulentDigitalFilterInlet" && !io::foundationDialect() && io::esiVersion() >= 2206 &&  // (its first release)
         (nc == 1 || nc == 3)) {
         // turbulentDigitalFilterInletFvPatchField::write: the mean and R
         // PatchFunction1s, the AMI (AMIInterpolation::write and the
@@ -2135,7 +2188,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             d.setText("gamma", "1");
         if (!has("value")) setValue(entryValues("p0"));
         std::vector<std::string> last;
-        if (t == "fanPressure" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        if (t == "fanPressure" && io::esiSince(2106)) {
             // v2412: the fan curve as TableFile writes it ("fanCurve table;"
             // and fanCurveCoeffs with its outOfBounds/interpolationScheme
             // when not the defaults, then file), then direction.
@@ -2228,13 +2281,20 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     } else if (t == "variableHeightFlowRate" || t == "overset") {
         if (!has("value")) setValue(pi);
     } else if (t == "mixed") {
-        // With deltaCoeffs (the field as read on its own mesh): re-evaluated
-        // as on reading, whatever the file's value:
-        // f*refValue + (1 - f)*(internal + refGradient/deltaCoeffs).
-        if (deltaCoeffs || !has("value")) {
-            const auto ref = entryValues("refValue"), grad = entryValues("refGradient");
+        // Re-evaluated as on reading (mixedFvPatchField's dictionary
+        // constructor, every version), whatever the file's value:
+        // f*refValue + (1 - f)*(internal + refGradient/deltaCoeffs); the
+        // deltaCoeffs (the field as read on its own mesh) only matter with a
+        // refGradient.
+        const auto grad = entryValues("refGradient");
+        const bool anyGrad = std::any_of(grad.begin(), grad.end(), [](double g) { return g != 0; });
+        if (reevaluate && anyGrad && !deltaCoeffs && has("value"))
+            io::notices().approximated(where, "value",
+                                       "mixed with a refGradient: value kept as read (OpenFOAM evaluates it again "
+                                       "with the patch's deltaCoeffs)");
+        if (!has("value") || (reevaluate && (deltaCoeffs || !anyGrad))) {
+            const auto ref = entryValues("refValue");
             const auto f = io::readPatchEntry(d, "valueFraction", 1, static_cast<std::size_t>(size));
-            const bool anyGrad = std::any_of(grad.begin(), grad.end(), [](double g) { return g != 0; });
             if (anyGrad && !deltaCoeffs) io::refuse(tool, where + ": mixed without a value and with a refGradient");
             std::vector<double> v(pi.size());
             for (std::size_t i = 0; i < v.size(); ++i) {
@@ -2245,8 +2305,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             }
             setValue(v);
         }
-        if (!io::foundationDialect() && io::esiVersion() >= 2412) {
-            // v2412's mixed also writes its source term (zero, never read).
+        if (io::esiSince(2112)) {
+            // mixed also writes its source term (zero, never read), from v2112.
             const std::vector<double> zero(static_cast<std::size_t>(size) * static_cast<std::size_t>(nc), 0.0);
             setFieldEntry(d, "source", zero, nc, ltype, wo, size > 0);
             reorder({"type", "refValue", "refGradient", "valueFraction", "source"}, {"value"}, {});
@@ -2597,6 +2657,12 @@ void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts) {
     spaceDictEntries(pd.dict, opts, true);
 }
 
+void spaceIfGeneric(io::PatchFieldData& pd, const std::string& cls, const std::vector<std::string>& libNames,
+                    const io::WriteOptions& opts) {
+    if (io::foundationDialect() || pd.type.empty()) return;
+    if (libraryPatchType(cls, pd.type, libNames) == LibraryPatchType::generic) spaceGenericEntries(pd, opts);
+}
+
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
                                      const io::WriteOptions& wo, const std::string& where, const char* tool,
@@ -2888,6 +2954,25 @@ int foundationFileVersion(const std::string& path) {
 }
 }  // namespace
 
+namespace {
+// Whether the case's controlDict loads atmosphericModels (its patch types
+// are constructed; without it they are generic, kept as read). The case is
+// the first directory above the field file holding system/controlDict.
+bool atmosphericModelsLoaded(const std::string& fieldPath) {
+    std::filesystem::path d = std::filesystem::path(fieldPath).parent_path();
+    for (int i = 0; i < 5 && !d.empty(); ++i, d = d.parent_path()) {
+        if (!io::fileExists((d / "system" / "controlDict").string())) continue;
+        for (std::string l : controlDictLibNames(d, d.string())) {
+            if (l.rfind("lib", 0) == 0) l = l.substr(3);
+            if (l.size() > 3 && l.compare(l.size() - 3, 3, ".so") == 0) l.resize(l.size() - 3);
+            if (l == "atmosphericModels") return true;
+        }
+        return false;
+    }
+    return true;  // (no controlDict found: as before)
+}
+}  // namespace
+
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                               const io::WriteOptions& wo, const std::string& path, const char* tool,
                               const char* onlyType, const std::vector<const std::vector<label>*>* fvFaces) {
@@ -3007,7 +3092,8 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
         }
         if (!io::foundationDialect() && io::esiVersion() >= 2412 &&
             (pd.type == "atmBoundaryLayerInletVelocity" || pd.type == "atmBoundaryLayerInletK" ||
-             pd.type == "atmBoundaryLayerInletEpsilon" || pd.type == "atmBoundaryLayerInletOmega")) {
+             pd.type == "atmBoundaryLayerInletEpsilon" || pd.type == "atmBoundaryLayerInletOmega") &&
+            atmosphericModelsLoaded(path)) {
             // v2412 atmBoundaryLayer: with initABL (default on) the constructor
             // sets the value to the profile at the face centres (and initABL
             // off); otherwise the value must be in the file.
@@ -3332,27 +3418,29 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
                     dc.empty() ? nullptr : &dc);
         if (pd.type != "cyclicAMI" && pd.type != "cyclicACMI" && noValuePatchTypes().count(pd.type))
             pd.hasValue = false;
-        if (size == 0) {
-            static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
-            const std::string empty = emptyListText(names[nc], wo.binary);
-            std::vector<std::string> keys;
-            for (const io::Entry* e : pd.dict.entries())
-                if (e->isStream() && !e->stream().empty() &&
-                    (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
-                    keys.push_back(e->keyword());
-            for (const std::string& k : keys) {
-                // (valueFraction is a scalar list whatever the field type.)
-                if (k == "valueFraction")
-                    pd.dict.setText(k, emptyListText("scalar", wo.binary));
-                else
-                    pd.dict.setText(k, empty);
-            }
-            if (pd.hasValue) {
-                pd.valueInPlace = true;
-                pd.value.clear();
-                pd.dict.setText("value", empty);
-            }
-        }
+        if (size == 0) emptyPatchEntries(pd, nc, wo);
+    }
+}
+
+void emptyPatchEntries(io::PatchFieldData& pd, int nc, const io::WriteOptions& wo) {
+    static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
+    const std::string empty = emptyListText(names[nc], wo.binary);
+    std::vector<std::string> keys;
+    for (const io::Entry* e : pd.dict.entries())
+        if (e->isStream() && !e->stream().empty() &&
+            (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
+            keys.push_back(e->keyword());
+    for (const std::string& k : keys) {
+        // (valueFraction is a scalar list whatever the field type.)
+        if (k == "valueFraction")
+            pd.dict.setText(k, emptyListText("scalar", wo.binary));
+        else
+            pd.dict.setText(k, empty);
+    }
+    if (pd.hasValue) {
+        pd.valueInPlace = true;
+        pd.value.clear();
+        pd.dict.setText("value", empty);
     }
 }
 
@@ -4201,7 +4289,8 @@ bool readVolFieldValues(const std::string& path, const PolyMesh& mesh, const std
                 io::refuse(tool, where + ": " + t + " with initABL true");
             v = f.patchValues(q, static_cast<std::size_t>(mp.size));
         } else {
-            v = patchValueOnRead(f, q, mp, mesh.owner, out.cells, libs, wo, where, tool);
+            // (setExprFields and setExprBoundaryFields link genericPatchFields)
+            v = patchValueOnRead(f, q, mp, mesh.owner, out.cells, libs, wo, where, tool, true);
         }
         out.patches.push_back(std::move(v));
     }

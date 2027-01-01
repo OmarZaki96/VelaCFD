@@ -1,0 +1,1 @@
+- LES `DeardorffDiffStress`: a restart with a backward ddt now reads `R_0` and writes it again; `R`'s first step used to start without the old level (`R` 6e-5 off). Decomposed OpenFOAM 13/14 runs give `epsilon` the value `Ce k^1.5/small` on processor faces, since OpenFOAM 13/14's LES deltas never set their boundary values. Vela used the neighbour's `epsilon` there (`R` 4e-5 off).

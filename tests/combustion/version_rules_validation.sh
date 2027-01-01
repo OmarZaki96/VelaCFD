@@ -42,6 +42,16 @@
 #                        from 4 sigma Trad^4, not from its value entry.
 #   fixedGradient2412    v2412, v2606: uniformFixedGradient without a value
 #                        entry applies its gradient from the start.
+#   particleForces2412   all particle forces of a kinematic cloud together, with
+#                        cellPoint interpolation on a skewed mesh.
+#   melting2212          icoReactingMultiphaseInterFoam's melting, whose sources
+#   melting2006          changed in v2006 and in v2206.
+#   evaporation2412      v2206 and later: the interface normals of that solver
+#                        take phase fractions limited to 0 and 1.
+#   coalDust2212         coalChemistryFoam with the rules of v2212: neither
+#                        v2006's nor v2412's (wall distance across patches).
+#   packing2212          MPPICFoam: the packing correction inside the particle
+#                        move, from v2012.
 #
 # Must-fail controls: the cases of a changed formula with the older version's
 # banner.

@@ -33,6 +33,8 @@
 # and are mapped). Same fields and tolerance; they agree to ~3e-7.
 # Must-fail control: g 9.81 -> 9.7 must FAIL against the references.
 #
+# Case sphereDropV2212: the same 3 steps with the banner v2212 against
+# OpenFOAM v2212 (MAKE_REFERENCE_ESI=1 OF2212=<v2212 install> rewrites it).
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (the case still comes from the v1912 tutorial: set TUTORIALS to its
 # examples directory, e.g. /usr/share/doc/openfoam-examples/examples).
@@ -253,6 +255,44 @@ control() {  # sed-expression file label
     fi
 }
 control 's/-9.81/-9.7/' constant/g "g 9.81 -> 9.7"
+
+# Case sphereDropV2212: the same case with the banner v2212, against
+# OpenFOAM v2212's own result (tests/multiphase/data/sphereDropV2412/v2212).
+# ESI releases from v2006 take g from the database in
+# sixDoFRigidBodyDisplacement, and from v2012 the TEqn has no contErr p
+# term, so a v2212 case falls under gravity as v2412's does (before, Vela
+# used v1912's rules for v2006-v2212 cases and was 0.26 off in U).
+# Must-fail control: the banner v1912 (neither rule).
+esiCase() {  # dst banner
+    rm -rf "${1:?}"; cp -r "$WORK/sphereDrop" "$1"; rm -rf "${1:?}/$TEND"
+    sed -i "s/Version:  v2412/Version:  $2/" "$1/system/controlDict"
+    grep -q "Version:  $2" "$1/system/controlDict" || { echo "$1: banner $2 not set"; exit 1; }
+}
+e22="$WORK/sphereDropV2212"
+esiCase "$e22" v2212
+if [ "${MAKE_REFERENCE_ESI:-}" = 1 ]; then
+    [ -f "${OF2212:?set OF2212 to an OpenFOAM v2212 install}/etc/bashrc" ] || { echo "no $OF2212/etc/bashrc"; exit 1; }
+    (set +u; source "$OF2212/etc/bashrc" > /dev/null 2>&1; cd "$e22" &&
+        compressibleInterDyMFoam -lib sixDoFRigidBodyMotion -lib topoChangerFvMesh > log.compressibleInterDyMFoam 2>&1) ||
+        { echo "v2212 run failed"; exit 1; }
+    rm -rf "${REF:?}/v2212"; mkdir -p "$REF/v2212"
+    for f in $FIELDLIST; do gzip -c "$e22/$TEND/$f" > "$REF/v2212/$f.gz"; done
+    echo "v2212 reference written to $REF/v2212"; exit 0
+fi
+mkdir -p "$ref/v2212"
+for f in $FIELDLIST; do gunzip -c "$REF/v2212/$f.gz" > "$ref/v2212/$f"; done
+if vela "$e22"; then compare sphereDropV2212 "$e22/$TEND" "$ref/v2212" || fail=1; else fail=1; fi
+e19="$WORK/sphereDropV2212_control"
+esiCase "$e19" v1912
+if vela "$e19"; then
+    if compare "control (banner v1912)" "$e19/$TEND" "$ref/v2212" > "$e19/compare.log" 2>&1; then
+        cat "$e19/compare.log"; echo "must-fail control (banner v1912) PASSED: the comparison cannot see it"; fail=1
+    else
+        echo "must-fail control (banner v1912): FAIL as required"
+    fi
+else
+    fail=1
+fi
 
 [ $fail = 0 ] && echo "compressibleInterDyMFoam sphereDrop (v2412) validation: PASS" ||
     { echo "compressibleInterDyMFoam sphereDrop (v2412) validation: FAIL"; exit 1; }

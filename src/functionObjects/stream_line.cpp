@@ -22,6 +22,7 @@
 // track is stored where its particle stops. The master writes the tracks
 // of processor 0, then 1, ..., each in the order its particles stopped:
 // OpenFOAM v1912 orders them the same way.
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -242,9 +243,9 @@ void StreamLine::write() {
         column.push_back(width);
         width += s.vector ? 3 : 1;
     }
-    // v2412 streamLineParticle::interpolateFields stores a sample only when
-    // the position differs from the last one (distSqr > SMALL^2).
-    const bool dedupe = io::esiVersion() >= 2412 && !io::foundationDialect();
+    // ESI streamLineParticle::interpolateFields stores a sample only when
+    // the position differs from the last one (distSqr > SMALL^2), from v2212.
+    const bool dedupe = io::esiSince(2212);
     auto sample = [&](Particle& p) {
         const CellPointInterpolation::Weights w = cellPoint_->weights(p.x, p.cell);
         if (dedupe && p.samples.size() >= width) {
@@ -450,6 +451,12 @@ void StreamLine::write() {
     }
     if (!parallel::master()) return;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / "sets" / name_ / host_.timeName();
+    if (io::esiSince(2206) && format_ == "raw") {
+        // ESI coordSetWriter raw (from v2206): one <field>_track0.raw per
+        // field, all tracks in it, no log lines.
+        writeTracksRaw(dir, axis_, host_.caseRef().control().writePrecision, sampled, width, column, tracks);
+        return;
+    }
     if (dedupe && format_ == "vtk") {
         // v2412's coordSetWriter vtk: one XML PolyData file, no log lines.
         writeTracksVtp(dir, host_.caseRef().control().writePrecision, sampled, width, column, tracks);
@@ -513,6 +520,56 @@ void writeTracksVtp(const fs::path& dir, int P, const std::vector<TrackField>& s
         }
     }
     os << "      </PointData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
+void writeTracksRaw(const fs::path& dir, const std::string& axis, int P, const std::vector<TrackField>& sampled,
+                    std::size_t width, const std::vector<std::size_t>& column, const std::vector<Track>& tracks) {
+    if (tracks.empty() || sampled.empty()) return;
+    fs::create_directories(dir);
+    std::size_t total = 0;
+    for (const Track& t : tracks) total += t.samples.size() / width;
+    const bool xyz = axis == "xyz";
+    std::string upper = axis;
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    // Scalars first, then vectors (streamLineBase's order).
+    std::vector<std::size_t> order;
+    for (int pass = 0; pass < 2; ++pass)
+        for (std::size_t i = 0; i < sampled.size(); ++i)
+            if (sampled[i].vector == (pass == 1)) order.push_back(i);
+    for (std::size_t f : order) {
+        const TrackField& tf = sampled[f];
+        std::ofstream os(dir / (tf.name + "_track0.raw"));
+        os << "# " << tf.name << "  " << (xyz ? "POINT" : upper) << "_DATA " << total << "\n# "
+           << (xyz ? "x y z" : axis) << " ";
+        if (tf.vector)
+            os << " " << tf.name << "_x " << tf.name << "_y " << tf.name << "_z";
+        else
+            os << " " << tf.name;
+        os << "\n";
+        for (const Track& t : tracks) {
+            double run = 0;
+            const std::size_t n = t.samples.size() / width;
+            for (std::size_t i = 0; i < n; ++i) {
+                const double* row = t.samples.data() + i * width;
+                if (xyz) {
+                    os << fmtG(row[0], P) << ' ' << fmtG(row[1], P) << ' ' << fmtG(row[2], P);
+                } else if (axis == "x" || axis == "y" || axis == "z") {
+                    os << fmtG(row[axis[0] - 'x'], P);
+                } else {
+                    if (i > 0) {
+                        const double* prev = row - width;
+                        run += std::sqrt((row[0] - prev[0]) * (row[0] - prev[0]) +
+                                         (row[1] - prev[1]) * (row[1] - prev[1]) +
+                                         (row[2] - prev[2]) * (row[2] - prev[2]));
+                    }
+                    os << fmtG(run, P);
+                }
+                const double* v = row + column[f];
+                for (int c = 0; c < (tf.vector ? 3 : 1); ++c) os << ' ' << fmtG(v[c], P);
+                os << '\n';
+            }
+        }
+    }
 }
 
 std::vector<std::string> writeTracks(const fs::path& dir, const std::string& format_, const std::string& axis_, int P,

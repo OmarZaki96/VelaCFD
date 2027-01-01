@@ -444,7 +444,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         const std::filesystem::path cpf =
             std::filesystem::path(source).parent_path() / ("chemistryProperties" + phaseSuffix);
         std::error_code ec;
-        if (cp && std::filesystem::is_regular_file(cpf, ec)) {
+        if (cp && io::fileExists(cpf.string())) {  // (or its .orig, as OpenFOAM reads it)
             foundationChem = io::readDictionary(cpf.string(), cp->parseOptions());
             if (foundationChem.getOrDefault<bool>("chemistry", true) && foundationChem.findDict("reactions")) {
                 mixture = "reactingMixture";

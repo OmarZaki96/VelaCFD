@@ -103,13 +103,13 @@ int runApplyBoundaryLayer(const std::vector<std::string>& argv) {
 
         // wallDist: meshWave (the default) with correctWalls.
         bool correctWalls = true;
-        bool exact = false;      // v2412 exactDistance
+        bool exact = false;      // exactDistance (since v2306)
         bool selecting = false;  // patchDistMethod::New's log line
         {
             const io::Dictionary schemes = io::readDictionary(caseDir + "/system/fvSchemes", c.parseOptions());
             if (const io::Dictionary* wd = schemes.findDict("wallDist")) {
                 const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
-                exact = method == "exactDistance" && io::v2412Dialect();
+                exact = method == "exactDistance" && io::esiSince(2306);
 #ifdef VELA_SINGLE_PRECISION
                 if (exact) io::refuse(kTool, "wallDist method exactDistance in single-precision builds");
 #endif

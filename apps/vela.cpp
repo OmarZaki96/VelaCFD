@@ -815,7 +815,7 @@ bool startTimeHasField(const std::string& caseDir, const std::string& field) {
     return false;
 }
 
-std::string foundationApplication(const std::string& caseDir, const std::string& module) {
+std::string foundationModuleApplication(const std::string& caseDir, const std::string& module) {
     bool steady = false;
     try {
         const io::Dictionary s = io::readDictionary(caseDir + "/system/fvSchemes");
@@ -927,7 +927,8 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         try {
             const io::Dictionary fm = io::readDictionary(caseDir + "/constant/fvModels");
             for (const io::Entry* e : fm.entries())
-                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && type == "heRhoThermo")
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" &&
+                    type == "heRhoThermo" && !startTimeHasField(caseDir, "p_rgh"))
                     return steady ? "simpleReactingParcelFoam" : "reactingParcelFoam";
         } catch (const std::exception&) {
         }
@@ -980,6 +981,30 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "movingMesh") return "moveDynamicMesh";
     io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
                                         " has no Vela equivalent yet; pass -solver <application>");
+}
+
+std::string foundationApplication(const std::string& caseDir, const std::string& module) {
+    const std::string app = foundationModuleApplication(caseDir, module);
+    // The clouds fvModel changes the carrier: refuse it where the solver has
+    // no cloud rather than run without it.
+    if (app == "reactingParcelFoam" || app == "simpleReactingParcelFoam" || app == "fireFoam" ||
+        app == "rhoReactingBuoyantFoam")
+        return app;
+    const std::string f = caseDir + "/constant/fvModels";
+    if (!io::fileExists(f)) return app;
+    bool clouds = false;
+    try {
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary fm = io::readDictionary(f, po);
+        for (const io::Entry* e : fm.entries())
+            if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds") clouds = true;
+    } catch (const std::exception&) {
+    }
+    if (clouds)
+        io::refuse("clouds", f + ": the clouds model with solver " + module + " (" + app +
+                                 ") is not supported yet (multicomponentFluid with heRhoThermo or with p_rgh)");
+    return app;
 }
 
 std::string applicationOf(const std::string& caseDir) {

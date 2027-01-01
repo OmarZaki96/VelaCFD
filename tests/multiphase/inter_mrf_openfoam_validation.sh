@@ -27,6 +27,10 @@
 #                          moving mesh (solid-body oscillatingLinearMotion,
 #                          movingWallVelocity walls; v1912's
 #                          multiphaseInterFoam reads dynamicMeshDict), 0.05 s
+#   multiphaseInterDeformingBox  the same box on a deforming mesh (bottom
+#                          wall points sliding, displacementLaplacian;
+#                          controls: old fractions unscaled, full-step
+#                          sub-cycle volumes), 0.02 s
 # The v1912 tutorials on the curved mixerVessel2D mesh do not run in the
 # Debian v1912 build: its tensor & vector product (fvc::reconstruct) writes
 # into its own input in odd cells, and the velocities blow up within the
@@ -322,6 +326,49 @@ EOF
 sed -i -e "s/^endTime .*/endTime 0.05;/" -e "s/^writeInterval .*/writeInterval 50;/" "$m/system/controlDict"
 cases+=("multiphaseInterMovingBox multiphaseInterFoam 0.05 1e-9 U p_rgh p phi alpha.air alpha.water alpha.oil alpha.mercury")
 
+# multiphaseInterFoam on a deforming mesh: the same box, its bottom wall's
+# points sliding sideways (oscillatingDisplacement, the corners held) and
+# the interior following by displacementLaplacian, so that the cells change
+# their volumes while the box keeps its own. MULES::explicitSolve scales the
+# old fractions by Vsc0/Vsc, the sub-cycles' volumes lying between V0 and V.
+d="$WORK/multiphaseInterDeformingBox"
+rm -rf "$d"
+cp -r "$WORK/multiphaseInterBox" "$d"
+rm -f "$d/constant/MRFProperties"
+{ hdr dictionary dynamicMeshDict; cat <<'EOF'
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver    displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity uniform; }
+EOF
+} > "$d/constant/dynamicMeshDict"
+{ hdr pointVectorField pointDisplacement; cat <<'EOF'
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    rotor { type oscillatingDisplacement; amplitude (0.01 0 0); omega 40; value uniform (0 0 0); }
+    stator { type fixedValue; value uniform (0 0 0); }
+    front { type empty; }
+    back { type empty; }
+}
+EOF
+} > "$d/0/pointDisplacement"
+python3 - "$d/system/fvSolution" <<'EOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, n = re.subn(r'solvers\s*\{', 'solvers\n{\n    "cellDisplacement.*" { solver PCG; preconditioner DIC; '
+               'tolerance 1e-15; relTol 0; maxIter 5000; }', s, count=1)
+assert n == 1
+open(p, 'w').write(s)
+EOF
+grep -q "nAlphaSubCycles *[2-9]" "$d/system/fvSolution" || { echo "multiphaseInterDeformingBox: expected alpha sub-cycles"; exit 1; }
+sed -i -e "s/^endTime .*/endTime 0.02;/" -e "s/^writeInterval .*/writeInterval 20;/" "$d/system/controlDict"
+# (The fluid stays nearly at rest, U and p_rgh at round-off level: the flux
+# relative to the moving cells and the fractions are compared.)
+cases+=("multiphaseInterDeformingBox multiphaseInterFoam 0.02 1e-9 phi alpha.air alpha.water alpha.oil alpha.mercury")
+
 # The interFoam tutorial on its own mesh (m4 blockMesh, topoSet,
 # setsToZones -noFlipMap, alpha.water.orig, setFields).
 c="$WORK/mixerVessel2D"
@@ -354,7 +401,21 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name ($app, t = $tEnd, tolerance $t)"
     python3 "$COMPARE" "$v/$tEnd" "$c/$tEnd" "$t" $fields || fail=1
-    # Must-fail control: omega x 1.001 (MRF zone, or mesh motion).
+    # Must-fail control: omega x 1.001 (MRF zone, or mesh motion); on the
+    # deforming mesh the old fractions unscaled by Vsc0/Vsc, and full-step
+    # volumes in every alpha sub-cycle.
+    if [ "$name" = multiphaseInterDeformingBox ]; then
+        for ce in VELA_MULES_EXPLICIT_STATIC_OLD=1 VELA_MULTIPHASE_SUBCYCLE_FULL_VOLUMES=1; do
+            env "$ce" "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 ||
+                { echo "$name: control run failed"; fail=1; continue; }
+            if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" "$t" $fields > "${v}_control/compare.txt"; then
+                echo "  must-fail control ($ce): PASSED the comparison"; cat "${v}_control/compare.txt"; fail=1
+            else
+                echo "  must-fail control ($ce): detected (as required)"
+            fi
+        done
+        continue
+    fi
     if [ -f "${v}_control/constant/MRFProperties" ]; then
         sed -i -e 's/omega       constant 4;/omega       constant 4.004;/' \
             -e 's/omega     constant 6.2831853;/omega     constant 6.2894684853;/' "${v}_control/constant/MRFProperties"

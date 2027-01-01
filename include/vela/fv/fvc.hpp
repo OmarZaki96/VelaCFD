@@ -33,6 +33,9 @@ Array<scalar> coBlendedFactor(const surfaceScalarField& phi, const LocalBlendedS
 // is added to interpolate(U).
 surfaceScalarField flux(const volVectorField& U);
 
+// "Gauss harmonic" of a diffusivity: 1/(reverse-linear interpolate of 1/gamma).
+surfaceScalarField interpolateHarmonic(const volScalarField& gamma);
+
 // OpenFOAM skewCorrected: adds skewCorrectionVectors & linear(Gauss linear
 // grad of each component) to the internal face values. Returns false (and
 // adds nothing) on a mesh that is not skew (max |scv| deltaCoeffs < 1e-5).

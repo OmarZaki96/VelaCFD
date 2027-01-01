@@ -408,8 +408,9 @@ other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
 fluids; `thermalInertia` in decomposed runs; `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
-patches; cyclic patches in regions; time schemes other than Euler (and
-`steadyState` in solids); `energyCoupling` loops with two-phase Euler
+patches; cyclic patches in regions; solid time schemes other than Euler,
+`backward` (chtMultiRegionFoam and foamMultiRun solids on static meshes) and
+`steadyState`; `energyCoupling` loops with two-phase Euler
 fluid regions or in solidFoam; function objects other than
 `externalCoupled` and `scalarTransport` (in fluid regions, with
 `region`). Fluid

@@ -4814,7 +4814,7 @@ def items(f, pat):
     m = re.search(r'(\d+)\s*\(', t)
     return re.findall(pat, t[m.end():])[:int(m.group(1))]
 pts = [tuple(map(float, x.split())) for x in items(d + '/points', r'\(([^()]*)\)')]
-faces = [list(map(int, x.split())) for x in items(d + '/faces', r'\d+\(([^()]*)\)')]
+faces = [list(map(int, x.split())) for x in items(d + '/faces', r'\d+\s*\(([^()]*)\)')]
 z = re.search(r'faceLabels\s+List<label>\s*\d+\s*\(([^)]*)\)', body(d + '/faceZones')).group(1)
 area = 0.0
 for f in map(int, z.split()):

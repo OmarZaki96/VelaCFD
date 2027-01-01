@@ -16,6 +16,11 @@
 # on two processors a turbulence field that bound() clips next to the
 # processor boundary. The -flame cases are a small opposed-jet hydrogen flame
 # with meanVelocityForce, limitMag and nonUnityLewisEddyDiffusivity's Sct.
+# meanVelocityForce changes U after its last evaluation, so the values on the
+# processor boundary are the ones from before it, in the old time levels of
+# backward and Crank-Nicolson and in the restart files too. With a rotating
+# zone OpenFOAM 13 evaluates U before the first step instead (the MRF case,
+# which has its own mesh with periodic sides and a wall inside).
 #
 # The PaSR and heRhoThermo cases cover the heat release in the radiation
 # (EhrrCoeff), heated floors and `consistent` in the other buoyant solver, and
@@ -30,7 +35,15 @@
 # backward_adjustTimeStep runs OpenFOAM 13 and 14 with backward and an
 # adjustable step: their first step already counts the deltaT of the
 # controlDict as the step before it. The -backward case restarts v2412's fire
-# from files with old levels (p_0, U_0, <specie>_0, ...).
+# from files with old levels (p_0, U_0, <specie>_0, ...), once more with
+# another scheme for the compressibility alone (ddt(thermo:psi,p_rgh)), and
+# with CrankNicolson from its ddt0(...) files.
+#
+# waterSpray adds droplets that evaporate in the fire (OpenFOAM 13; in 14 with
+# P1 radiation, restarted with the droplets in flight; and in 13 with PaSR and
+# heRhoThermo, which another solver runs).
+# semiImplicit_EhrrCoeff has a semi-implicit reaction whose heat release
+# radiates, and kOmegaSST_harmonic runs harmonic diffusion on two processors.
 #
 # The -settings cases are the ones v2412 (and v2606) treats differently from
 # v1912: the dissipation rate behind the combustion model, taken from omega or

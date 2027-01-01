@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -719,11 +720,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 continue;
             }
             if (f >= nInternal) {
-                // A boundary face goes to every master patch.
+                // A boundary face goes to every master patch, or every slave
+                // patch where the zone flips it.
+                static const bool masterOnly = std::getenv("VELA_CREATE_BAFFLES_BOUNDARY_MASTER") != nullptr;
+                const bool toSlave = b.flip && !masterOnly;
                 movedBoundary = true;
                 for (std::size_t k = 0; k < b.pairs.size(); ++k)
-                    byPatch[static_cast<std::size_t>(b.pairs[k].first)].push_back(
-                        {k == 0 ? f : added++, f, false, o, bi, false});
+                    byPatch[static_cast<std::size_t>(toSlave ? b.pairs[k].second : b.pairs[k].first)].push_back(
+                        {k == 0 ? f : added++, f, false, o, bi, toSlave});
                 continue;
             }
             const label n = mesh.neighbour[static_cast<std::size_t>(f)];
@@ -801,6 +805,45 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         } else if (esiLog) {
             for (const std::string& l : zoneLines) std::cout << l << "\n";
             for (const std::string& l : patchLines) std::cout << l << "\n";
+            // A warning per baffle, master/slave pair and patch whose faces
+            // in the baffle's zone become baffle faces.
+            {
+                const bool v1912Form = io::esiVersion() < 2006;
+                std::vector<std::set<std::size_t>> withBoundary(baffleNames.size());
+                std::vector<const std::vector<std::pair<label, label>>*> bpairs(baffleNames.size(), nullptr);
+                for (const auto& [f, b] : baffled) {
+                    if (f < nInternal) continue;
+                    const label pi = mesh.whichPatch(f);
+                    if (pi < 0) continue;
+                    withBoundary[b.baffle].insert(static_cast<std::size_t>(pi));
+                    bpairs[b.baffle] = &b.pairs;
+                }
+                for (std::size_t b = 0; b < baffleNames.size(); ++b)
+                    for (std::size_t k = 0; bpairs[b] && k < bpairs[b]->size(); ++k)
+                        for (std::size_t pi : withBoundary[b]) {
+                            const Patch& pt = mesh.patches[pi];
+                            if (!v1912Form && isCoupledPatchType(pt.type)) continue;
+                            const std::string pm = patchNames[static_cast<std::size_t>((*bpairs[b])[k].first)];
+                            const std::string ps = patchNames[static_cast<std::size_t>((*bpairs[b])[k].second)];
+                            if (v1912Form)
+                                std::cout << "--> FOAM Warning : \n    From function void createFaces(bool, const "
+                                             "Foam::fvMesh&, const Foam::faceZone&, const labelList&, const "
+                                             "labelList&, Foam::polyTopoChange&, Foam::bitSet&, Foam::label&)\n    in "
+                                             "file createBaffles.C at line 401\n    Found boundary face (in patch "
+                                          << pt.name;
+                            else
+                                std::cout << "--> FOAM Warning : \n    From void createFaces(bool, const "
+                                             "Foam::fvMesh&, const Foam::faceZone&, const Foam::labelUList&, const "
+                                             "Foam::labelUList&, Foam::polyTopoChange&, Foam::bitSet&, "
+                                             "Foam::label&)\n    in file createBaffles.C at line 399\n    Found "
+                                             "boundary face (patch "
+                                          << pt.name;
+                            std::cout << ") in faceZone " << baffleNames[b] << " to convert to baffle patches " << pm
+                                      << "/" << ps
+                                      << "\n    Set internalFacesOnly to true in the createBaffles control "
+                                         "dictionary if you don't wish to convert boundary faces.\n";
+                        }
+            }
             // The baffle patches (sorted), and whether any was empty before.
             std::set<std::string> bp;
             bool anyEmpty = false;
@@ -1074,6 +1117,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                         for (int k = 0; k < nc; ++k) pi.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
                     }
                     io::PatchFieldData pd;
+                    bool fromDict = false;  // (from the baffle's patchFields)
                     pd.name = np.name;
                     if (p < mesh.patches.size()) {
                         pd = f.patches[p];
@@ -1136,6 +1180,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     } else {
                         const NewPatch& nw = newPatches[p - mesh.patches.size()];
                         if (nw.patchFields.isDict(name)) {
+                            fromDict = true;
                             pd.dict = nw.patchFields.subDict(name);
                             pd.type = pd.dict.get<std::string>("type");
                             if (nw.fieldGroup && !finiteVolumeTypes().count(pd.type) &&
@@ -1188,7 +1233,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             for (std::size_t q = 0; q < patchNames.size(); ++q)
                                 if (patchNames[q] == e->stream()[0].text) owner = p < q;
                     if (!(isThermalBaffle1D(pd.type) || isThermalBaffle3D(pd.type)))
-                        writtenForm(pd, pi, nc, np.size, owner, wo, path + ": patch " + np.name, kTool);
+                    {
+                        // (An existing patch was written in its form on the
+                        // original faces above; its values are mapped now.)
+                        writtenForm(pd, pi, nc, np.size, owner, wo, path + ": patch " + np.name, kTool, "", nullptr,
+                                    fromDict, p >= mesh.patches.size());
+                        // (A baffle without faces: its entries as empty lists.)
+                        if (fromDict && np.size == 0) emptyPatchEntries(pd, nc, wo);
+                    }
                     o.patches.push_back(std::move(pd));
                 }
                 if (!libNames.empty()) {
@@ -1298,9 +1350,25 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 keep.push_back(p.size > 0 || constraint.count(p.type) || bafflePatches.count(p.name));
             movedBoundary = std::find(keep.begin(), keep.end(), char(0)) != keep.end();
         }
+        static const bool oldFilter = std::getenv("VELA_CREATE_BAFFLES_OLD_PATCH_FILTER") != nullptr;
+        if (!foundation && !oldFilter) {
+            // ESI filterPatches: keep coupled patches, patches with faces
+            // and the patches the dictionary names; the heading only when
+            // one goes.
+            std::set<std::string> named;
+            for (const auto& [f, b] : baffled)
+                for (const auto& [m, n] : b.pairs)
+                    for (label q : {m, n}) named.insert(patchNames[static_cast<std::size_t>(q)]);
+            for (const auto& [m, n] : bafflePairs)
+                for (label q : {m, n})
+                    if (q >= 0) named.insert(patchNames[static_cast<std::size_t>(q)]);
+            for (const Patch& p : out.patches)
+                keep.push_back(p.size > 0 || isCoupledPatchType(p.type) || named.count(p.name));
+            movedBoundary = std::find(keep.begin(), keep.end(), char(0)) != keep.end();
+        }
         if (movedBoundary) {
             std::cout << "\nRemoving zero-sized patches:\n";
-            if (!foundation)
+            if (!foundation && oldFilter)
                 for (const Patch& p : out.patches) keep.push_back(p.size > 0);
             auto filter = [&](auto& v) {
                 std::size_t j = 0;
@@ -1318,7 +1386,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             filter(out.patches);
             filter(ox.patches);
             for (auto& [name, f] : fields) filter(f.patches);
-            if (foundation) std::cout << "\n";
+            if (foundation || !oldFilter) std::cout << "\n";
         }
 
         // The region meshes the thermal baffles build (v2412 internal

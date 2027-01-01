@@ -269,6 +269,7 @@ void NonlinearKEpsilon::correct(bool finalIter) {
     Array<scalar> G(nc);
     production(gradU, G);
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
 
     Array<scalar> sp(nc), su(nc), E(nc);
 

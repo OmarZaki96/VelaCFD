@@ -202,7 +202,8 @@ PDRSolver::PDRSolver(const std::string& caseDir, std::ostream& log) : XiSolver(c
     if (flameSpeedModel_ != "SCOPE")
         io::refuse("combustionProperties",
                    "PDRFoam: laminarFlameSpeedCorrelation " + flameSpeedModel_ + " (only SCOPE is supported yet)");
-    for (const std::string term : {"ddt(rho)", "ddt(rho,U)", "ddt(psi,p)", "ddt(rho,K)", "ddt(p)"}) {
+    for (const std::string& term :
+         std::vector<std::string>{"ddt(rho)", "ddt(rho,U)", "ddt(" + psiName() + ",p)", "ddt(rho,K)", "ddt(p)"}) {
         const DdtCoeffs k = ddtCoeffs(term);
         if (k.backward || k.rDtCells || crankNicolson(term))
             io::refuse("ddtSchemes", "PDRFoam: only the Euler scheme is supported yet (" + term + ")");

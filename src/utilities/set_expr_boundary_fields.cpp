@@ -201,13 +201,14 @@ int runSetExprBoundaryFields(const std::vector<std::string>& argv) {
         const std::string dictPath = dictArg.empty() ? caseDir + "/system/setExprBoundaryFieldsDict" : dictArg;
         const io::Dictionary top = io::readDictionary(dictPath, c.parseOptions());
 
-        // v2412: readFields preloads fields (reported once), and the patch
-        // expressions find fields in the time's files.
-        const bool v24 = io::v2412Dialect();
+        // From ESI v2106: readFields preloads fields (reported once), the
+        // patch expressions find fields in the time's files, and the field is
+        // written in the controlDict's format.
+        const bool v24 = io::esiSince(2106);
         if (wo.binary && !v24) io::refuse(kTool, "writeFormat binary");
         std::vector<std::string> readNames;
         if (top.found("readFields")) {
-            if (!v24) io::refuse(kTool, dictPath + ": readFields (OpenFOAM v2412)");
+            if (!v24) io::refuse(kTool, dictPath + ": readFields (OpenFOAM v2106 and later)");
             readNames = top.get<std::vector<std::string>>("readFields");
         }
         const bool libs = hasControlDictLibs(caseDir, c.parseOptions());

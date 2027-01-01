@@ -21,7 +21,8 @@
 # case with a v1912 banner must refuse the gnuplot format and, raw only,
 # write different files.
 #
-# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored output.
+# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored output
+# (MAKE_REFERENCE=v2106 or v2212 with that release sourced: its raw files).
 #
 # Usage: tests/functionObjects/v2412_region_size_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -97,12 +98,22 @@ EOF
     { hdr volVectorField U; echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0); boundaryField { left { type noSlip; } right { type zeroGradient; } bottom { type noSlip; } top { type zeroGradient; } frontAndBack { type empty; } }"; } > "$c/0/U"
 }
 
+if [ "$MAKE_REFERENCE" = v2106 ] || [ "$MAKE_REFERENCE" = v2212 ]; then
+    c="$WORK/box.of$MAKE_REFERENCE"
+    makeCase "$c" $MAKE_REFERENCE 0
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 &&
+        simpleFoam -postProcess -time 0 > log.postProcess 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
+    rm -rf "${REF:?}/$MAKE_REFERENCE"
+    mkdir -p "$REF/$MAKE_REFERENCE" && cp "$c/postProcessing/rsdRaw/0/"* "$REF/$MAKE_REFERENCE/"
+    echo "references written to $REF/$MAKE_REFERENCE"
+    exit 0
+fi
 if [ -n "$MAKE_REFERENCE" ]; then
     c="$WORK/box.of"
     makeCase "$c" v2412 1
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 &&
         simpleFoam -postProcess -time 0 > log.postProcess 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
-    rm -rf "${REF:?}"
+    rm -rf "${REF:?}/rsdRaw" "${REF:?}/rsdPlot"
     for fo in rsdRaw rsdPlot; do mkdir -p "$REF/$fo" && cp "$c/postProcessing/$fo/0/"* "$REF/$fo/"; done
     echo "references written to $REF"
     exit 0
@@ -148,5 +159,34 @@ for rel in v2412 v1912; do
         fi
     fi
 done
+
+# Earlier ESI releases (raw only): v2106 writes one file per value, as
+# v1912, and v2212 already the v2412 layout (coordSetWriter, v2206 on), with
+# v1912's droplet volume (pi arrives in v2306). Stored from OpenFOAM v2106
+# and v2212 runs of the same case (MAKE_REFERENCE=v2106|v2212).
+for rel in v2106 v2212; do
+    c="$WORK/box.$rel"
+    makeCase "$c" $rel 0
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1 &&
+        "$BUILD/vela" -strict -postProcess -time 0 > log.vela 2>&1) || { echo "vela failed in $c"; tail -5 "$c/log.vela"; exit 1; }
+    echo "== regionSizeDistribution, $rel banner: raw files against OpenFOAM $rel"
+    for f in "$REF/$rel"/*; do
+        n=$(basename "$f")
+        if cmp -s "$f" "$c/postProcessing/rsdRaw/0/$n"; then echo "  $n: identical"
+        else echo "  $n: differs  FAILED"; fail=1; fi
+    done
+    extra=$(cd "$c/postProcessing/rsdRaw/0" && for n in *; do [ -e "$REF/$rel/$n" ] || echo "$n"; done)
+    [ -z "$extra" ] || { echo "  files $rel does not write: $extra  FAILED"; fail=1; }
+done
+# No droplets (every region is background for d = 0.01): OpenFOAM (every
+# version) writes no distribution files.
+c="$WORK/box.none"
+makeCase "$c" v2412 0
+sed -i 's/maxDiameter 0.6; minDiameter 0.01;/maxDiameter 0.01; minDiameter 0.001;/' "$c/system/controlDict"
+(cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1 &&
+    "$BUILD/vela" -strict -postProcess -time 0 > log.vela 2>&1) || { echo "vela failed in $c"; tail -5 "$c/log.vela"; exit 1; }
+if [ -n "$(ls "$c/postProcessing/rsdRaw/0" 2>/dev/null)" ]; then
+    echo "  no droplets: distribution files written  FAILED"; fail=1
+else echo "  no droplets: no distribution files, as in OpenFOAM"; fi
 
 [ $fail -eq 0 ] && echo "v2412 regionSizeDistribution: matches OpenFOAM v2412" || { echo "v2412 regionSizeDistribution: FAILED"; exit 1; }

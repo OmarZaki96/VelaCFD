@@ -29,7 +29,13 @@
 # Must-fail control: the same case with a v1912 banner (normalised weights,
 # Cartesian interpolation) must FAIL against the references.
 #
+# Releases in between: cases with a v2112 or v2212 banner have both forms
+# (OpenFOAM v2112 and v2212 give the very numbers of v2412 here), and v2006
+# has the first without the cylindrical interpolation; its 0.03 s result is
+# stored in v2006-0.03. Control: the v2006 banner must FAIL against v2412.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
+# (MAKE_REFERENCE=v2006 with OpenFOAM v2006 sourced: that of v2006)
 # (VELA=<path to vela> if the build directory is not readable there).
 #
 # Usage: tests/solvers/periodic_ami2412_validation.sh <build-dir> [work-dir]
@@ -198,6 +204,13 @@ PY
 FIELDS_LIST="U p"
 TIMES="0.01 0.02 0.03"
 
+if [ "${MAKE_REFERENCE:-}" = v2006 ]; then
+    makeCase "$WORK/ref2006" v2006
+    (cd "$WORK/ref2006" && pimpleFoam > log.pimpleFoam 2>&1) || { tail -30 "$WORK/ref2006/log.pimpleFoam"; exit 1; }
+    mkdir -p "$REF/v2006-0.03"
+    for f in $FIELDS_LIST; do gzip -9n -c "$WORK/ref2006/0.03/$f" > "$REF/v2006-0.03/$f.gz"; done
+    exit 0
+fi
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     command -v pimpleFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     makeCase "$WORK/ref" v2412
@@ -233,10 +246,26 @@ compare() {
 run v2412 v2412
 echo "== v2412 banner (must PASS)"
 compare v2412 || { echo "FAIL: periodicAmi2412"; exit 1; }
+for v in v2112 v2212; do
+    run "$v" "$v"
+    echo "== $v banner, the forms of v2412 (must PASS)"
+    compare "$v" || { echo "FAIL: periodicAmi2412, $v"; exit 1; }
+done
+run v2006 v2006
+echo "== v2006 banner against v2006, Cartesian interpolation (must PASS)"
+mkdir -p "$WORK/ref2006"
+for f in $FIELDS_LIST; do gunzip -c "$REF/v2006-0.03/$f.gz" > "$WORK/ref2006/$f"; done
+# shellcheck disable=SC2086
+python3 "$FIELDS" "$WORK/v2006/0.03" "$WORK/ref2006" "$TOL" $FIELDS_LIST || { echo "FAIL: periodicAmi2412, v2006"; exit 1; }
+echo "== v2006 banner against v2412 (must FAIL)"
+if compare v2006; then
+    echo "FAIL: the must-fail control (v2006 form) passed"
+    exit 1
+fi
 run v1912 v1912
 echo "== v1912 banner, normalised weights and Cartesian interpolation (must FAIL)"
 if compare v1912; then
     echo "FAIL: the must-fail control (v1912 forms) passed"
     exit 1
 fi
-echo "PASS: periodicAmi2412 (and its must-fail control failed as it should)"
+echo "PASS: periodicAmi2412 (and its must-fail controls failed as they should)"

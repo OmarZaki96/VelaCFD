@@ -1202,6 +1202,7 @@ int runPolyDualMesh(const std::vector<std::string>& argv) {
                         for (int k = 0; k < nc; ++k) pi.push_back(oldCells[static_cast<std::size_t>(c * nc + k)]);
                     }
                     writtenForm(pd, pi, nc, op.size, true, wo, path + ": patch " + op.name, kTool, f.name);
+                    spaceIfGeneric(pd, f.className, {}, wo);
                     // Then mapped face by face.
                     LList src;
                     for (label i = 0; i < outPatches[p].size; ++i) {

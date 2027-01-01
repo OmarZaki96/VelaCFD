@@ -102,6 +102,10 @@ struct InterpScheme {
     // ...01 variants (limitedLinear01 etc., OpenFOAM's Limited01Limiter):
     // upwind on faces whose upwind/downwind values leave [0, 1].
     bool bounded01 = false;
+    // The bounds of that test: [0, 1], or those of OpenFOAM's LimitedLimiter
+    // (limitedVanAlbada <lower> <upper>, limitedLimitedLinear <k> <lower>
+    // <upper>, ...).
+    scalar boundLo = 0, boundHi = 1;
     // skewCorrected <scheme>: plus OpenFOAM's skewness correction.
     bool skewCorrected = false;
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)

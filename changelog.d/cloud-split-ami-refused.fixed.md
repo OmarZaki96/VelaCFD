@@ -1,0 +1,1 @@
+- A cloud in a decomposed run whose cyclicAMI patches are split between processors is now refused at the start, with advice to keep the AMI patches on one processor, as OpenFOAM does (Cloud::checkPatches). Before, Vela ran on and silently dropped every parcel that reached the AMI.

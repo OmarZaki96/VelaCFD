@@ -46,6 +46,7 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
         kind_ = Kind::writeTime;
     } else if (control == "runTime" || control == "adjustableRunTime" || control == "adjustable") {
         kind_ = Kind::runTime;
+        adjustable_ = control != "runTime";
     } else if (control == "clockTime") {
         kind_ = Kind::clockTime;
     } else if (control == "cpuTime") {
@@ -59,6 +60,14 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
             dict.path() + ": unknown " + prefix + "Control " + control +
             " (timeStep, writeTime, runTime, adjustableRunTime, adjustable, clockTime, cpuTime, onEnd, none)");
     }
+}
+
+bool TimeControl::atStartTimeStep(const Host& host) const {
+    // (OpenFOAM 13's timeControl still acts at the start index whatever the
+    // interval: `executeAtStart() && timeIndex == startTimeIndex`.)
+    if (kind_ != Kind::timeStep || io::foundationVersion() < 14) return true;
+    const long long n = std::max<long long>(1, std::llround(interval_));
+    return n <= 1 || host.timeIndex() % n == 0;
 }
 
 bool TimeControl::check(const Host& host) {
@@ -542,6 +551,8 @@ struct FunctionObjectList::Item {
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
     bool atStart = false;  // OpenFOAM 13 executeAtStart
+    bool wrote = false;  // write() called once (its state entry exists)
+    bool beforeTrigger = false;  // its entry came before triggerIndex
     bool exactEnd = false;  // OpenFOAM 13/14: active while time <= endTime
     // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
     // timeAndTrigger (read when triggerStart is given).
@@ -574,7 +585,16 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
         if (std::filesystem::exists(state)) {
             const io::Dictionary sd = io::readDictionary(state);
-            if (label ti = 0; sd.readIfPresent("triggerIndex", ti)) host_.triggerIndex = ti;
+            if (label ti = 0; sd.readIfPresent("triggerIndex", ti)) {
+                host_.triggerIndex = ti;
+                // (It keeps its place in the file: OpenFOAM reads the
+                // dictionary back with its order.)
+                restartTrigger_ = true;
+                for (const std::string& k : sd.keys()) {
+                    if (k == "triggerIndex") break;
+                    restartBeforeTrigger_.push_back(k);
+                }
+            }
         }
     }
     for (const io::Entry* e : functions->entries()) {
@@ -735,8 +755,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     for (auto& it : items_)
         if (start && it->atStart && !host_.postProcessing() &&
             it->active(host_.time(), host_.deltaT(), host_.triggerIndex)) {
-            it->fo->execute();
-            it->fo->write();
+            if (it->executeControl.atStartTimeStep(host_)) it->fo->execute();
+            if (it->writeControl.atStartTimeStep(host_)) {
+                it->fo->write();
+                it->wrote = true;
+            }
         }
 }
 
@@ -760,25 +783,38 @@ void FunctionObjectList::execute() {
         if (!it->active(t, host_.deltaT(), host_.triggerIndex)) continue;
         const bool executed = it->executeControl.check(host_);
         if (executed) it->fo->execute();
+        noteTrigger();
         if (it->writeControl.check(host_)) {
             // ESI timeControl::write executes the object first when it has not
             // executed this step ("written results reflect the current
             // state"); OpenFOAM 13 does not.
             if (!executed && !io::foundationDialect()) it->fo->execute();
             it->fo->write();
+            it->wrote = true;
         }
     }
     for (auto& it : items_) it->fo->afterStep();
     if (host_.writeTime() && host_.writesState()) writeState();
 }
 
+void FunctionObjectList::noteTrigger() const {
+    if (triggerNoted_ || host_.triggerIndex == std::numeric_limits<int>::min()) return;
+    triggerNoted_ = true;
+    for (const auto& it : items_)
+        it->beforeTrigger = restartTrigger_ ? std::find(restartBeforeTrigger_.begin(), restartBeforeTrigger_.end(),
+                                                        it->fo->name()) != restartBeforeTrigger_.end()
+                                            : it->wrote;
+}
+
 void FunctionObjectList::writeState() const {
     std::string body;
-    // (v2412 adds triggerIndex when it is first set, after the entries
-    // there by then; v1912 order kept.)
-    const bool triggerLast = io::v2412Dialect();
-    if (host_.triggerIndex != std::numeric_limits<int>::min() && !triggerLast)
-        body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
+    // OpenFOAM (every version) adds triggerIndex when it is first set, after
+    // the entries there by then: those made at construction, and the
+    // write-time ones of the objects that had written. (A trigger read on a
+    // restart keeps its place in the file read.)
+    noteTrigger();
+    const bool triggerSet = host_.triggerIndex != std::numeric_limits<int>::min();
+    const std::string trigger = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     // v2412 keeps every object's results in one dictionary, under the sha1
     // of "results". It appears at the first execution: after the
     // dictionaries made at construction, before those written at write
@@ -790,11 +826,12 @@ void FunctionObjectList::writeState() const {
     std::string results;
     for (const auto& it : items_) results += it->fo->resultsEntry();
     if (!results.empty()) parts.push_back("cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
-    for (const auto& it : items_)
-        if (!it->fo->stateAtConstruction())
-            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
-    if (host_.triggerIndex != std::numeric_limits<int>::min() && triggerLast)
-        parts.push_back("triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n");
+    for (int pass = 0; pass < (triggerSet ? 2 : 1); ++pass) {
+        if (pass == 1 && triggerSet) parts.push_back(trigger);
+        for (const auto& it : items_)
+            if (!it->fo->stateAtConstruction() && it->beforeTrigger == (pass == 0 && triggerSet))
+                if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
+    }
     for (const std::string& e : parts) {
         if (!body.empty()) body += "\n";
         body += e;
@@ -820,6 +857,21 @@ void FunctionObjectList::writeState() const {
         false);
 }
 
+double TimeControl::timeToNextAction(const Host& host) const {
+    if (kind_ != Kind::runTime || !adjustable_ || interval_ <= 0) return 1e300;
+    return double(lastIndex_ + 1) * interval_ - (host.time() - host.startTime());
+}
+
+double FunctionObjectList::timeToNextAction() const {
+    double r = 1e300;
+    const double t = host_.time();
+    for (const auto& it : items_) {
+        if (t > it->timeEnd) continue;
+        r = std::min(r, std::min(it->executeControl.timeToNextAction(host_), it->writeControl.timeToNextAction(host_)));
+    }
+    return r;
+}
+
 double FunctionObjectList::maxDeltaT(double t, double co, double dt) const {
     double r = 1e300;
     for (const auto& it : items_) r = std::min(r, it->fo->maxDeltaT(t, co, dt));
@@ -829,7 +881,7 @@ double FunctionObjectList::maxDeltaT(double t, double co, double dt) const {
 void FunctionObjectList::end() {
     for (auto& it : items_) {
         if (it->executeControl.onEnd()) it->fo->execute();
-        if (it->writeControl.onEnd()) it->fo->write();
+        if (it->writeControl.onEnd()) { it->fo->write(); it->wrote = true; }
         it->fo->end();
     }
 }

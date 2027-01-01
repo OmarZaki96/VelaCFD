@@ -1,0 +1,2 @@
+- surfaceFieldValue of a flux (`phi`, `rhoPhi`, ...) on a cyclic or other coupled patch wrote 0 in every OpenFOAM version's cases; it now sums the coupled faces' values as OpenFOAM does.
+- interFoam's limited phase flux `alphaPhi0.<phase>` (OpenFOAM 13/14: `alphaPhi.<phase>`) can now be sampled by function objects such as surfaceFieldValue; before, it was skipped with a notice.

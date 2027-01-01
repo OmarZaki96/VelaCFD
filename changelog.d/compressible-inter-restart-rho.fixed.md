@@ -1,0 +1,1 @@
+- compressibleInterFoam cases from ESI OpenFOAM releases now take the written `rho` when they restart, as OpenFOAM does. Before, Vela recomputed it from the phase fractions, so a restart's first step could differ from OpenFOAM's (about 1e-7 with a turbulence model when the saved density was not exactly the mixture value).

@@ -18,10 +18,22 @@ namespace vela::parallel {
 
 class SharedPoints {
 public:
+    // What to do with processorCyclic patches: refuse them, join their
+    // points as the same point (see below), or leave them out (their points
+    // are images, coupled by the caller: volPointInterpolation's
+    // syncUntransformedData, then addSeparated).
+    enum class Cyclics { refuse, join, skip };
     SharedPoints() = default;
+    SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches, Cyclics cyclics);
     // Collective over all ranks. Refuses processorCyclic patches (their
     // points are images of each other, not the same points).
     SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches);
+    // translationalCyclics: also join the points across processorCyclic
+    // patches (processorPatches() keeps only translational ones), as the
+    // same point: for data that a cyclic sums without a transform (MPPIC's
+    // dual averages, globalMeshData::syncPointData). The cyclic copies on
+    // one processor are not joined; the caller sums those first.
+    SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches, bool translationalCyclics);
     // Local indices of the shared points (ascending).
     const std::vector<label>& points() const { return points_; }
     bool shared(label point) const;
@@ -33,12 +45,16 @@ public:
     // Each shared point gets the copy of largest magnitude (sum of squares
     // of its nComp components), as OpenFOAM's maxMagSqrEqOp. Collective.
     void maxMagSqr(std::vector<double>& values, int nComp) const;
+    // Each shared point gets the value of its copy on the lowest rank
+    // (OpenFOAM's pushUntransformedData: master to slaves). Collective.
+    void first(std::vector<double>& values, int nComp) const;
     // flags: one per mesh point; each shared point gets the OR of its
     // copies. Collective.
     void orFlags(std::vector<char>& flags) const;
 
 private:
-    void combine(std::vector<double>& values, int nComp, bool largest) const;
+    // mode 0 sum, 1 largest magnitude, 2 lowest rank's copy
+    void combine(std::vector<double>& values, int nComp, int mode) const;
     std::vector<label> points_;
     std::vector<long long> gid_;  // global id of points_[k] (equal on all copies)
     std::vector<char> isShared_;

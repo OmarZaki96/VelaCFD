@@ -178,10 +178,35 @@ public:
     // Further right-hand side terms of the momentum equation, before
     // fvOptions (reactingParcelFoam: parcels.SU(U)).
     virtual void addMomentumSource(fv::fvVectorMatrix& /*UEqn*/) {}
+    // OpenFOAM 13/14 clouds fvModel of a multicomponentFluid with p_rgh (a
+    // region of a foamMultiRun case, or a single-region fire): the cloud
+    // <name> of constant/[<region>/]<name>Properties. setUp once; evolve is
+    // clouds::correct (once per time step, before the predictors); write
+    // into the time (and region) directory.
+    void setUpFoundationCloud(const std::string& name = "cloud");
+    // The cloud of a single-region case's constant/fvModels, if it has the
+    // clouds model.
+    void setUpFoundationCloudModel();
+    lagrangian::KinematicCloud* foundationCloud();
+    void evolveFoundationCloud();
+    void writeFoundationCloud(const std::string& timeDir) const;
+    // A coupled cloud's sources (the clouds fvModel's addSup, explicit
+    // schemes): SU(U) in the momentum, Sh(he) in the energy, SYi in the
+    // species; V Srho (null without a coupled cloud) in rhoEqn and the p_rgh
+    // equation.
+    const scalar* foundationCloudRhoSource() const;
+    bool foundationCloudCoupled() const;
+    void addFoundationCloudMomentum(fv::fvVectorMatrix& UEqn);
+    void addFoundationCloudSpecie(fv::fvScalarMatrix& eqn, label specie);
+    // rho (U.g) and Sh(he).
+    void addFoundationCloudEnergy(fv::fvScalarMatrix& E);
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
     // Right-hand side of rhoEqn (solveContinuity), per cell: an explicit
     // mass source (kg/s, source += S) or a per-volume source (kg/m3/s)
     // taken implicitly as SuSp(S/rho, rho), each null when absent.
     const scalar* continuitySource_ = nullptr;
+    struct FoundationCloud;
+    std::shared_ptr<FoundationCloud> foundationCloud_;
     const scalar* continuitySuSp_ = nullptr;
     // reactingParcelFoam's rhoEqn: fvOptions(rho) (scalarSemiImplicitSource).
     bool continuityRhoOptions_ = false;
@@ -394,6 +419,11 @@ public:
     void correctSingleStep();
     // == R(Yi) of the combustion model other than the chemistry's.
     virtual void addSpecieReactionRate(fv::fvScalarMatrix& /*eqn*/, label /*specie*/) {}
+    // OpenFOAM 13/14: Qdot with the new fuel mass fraction, for the
+    // radiation solved while the energy equation is built (EhrrCoeff).
+    virtual void updateSemiImplicitQdot() {
+        if (singleStep_ && singleStep_->semiImplicit) singleStep_->Qdot(Qdot_->internal().data());
+    }
     // EEqn == Qdot (when the chemistry is on).
     void addQdot(fv::fvScalarMatrix& E) {
         // OpenFOAM 13/14 evaluate Qdot here, with the new fuel mass fraction.
@@ -414,7 +444,8 @@ public:
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
     bool foundationRestartNotMovingYet() const;
-    std::string pcorrPsiName() const;
+    // thermo.psi()'s name in the field and scheme names of its version.
+    std::string psiName() const;
     void storeDivRhoU();
     // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
     // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
@@ -592,6 +623,12 @@ protected:
     // The old velocity's processor values are not the neighbours' cells
     // (OpenFOAM 13/14: a constraint changed the cells without an update).
     bool U0Held_ = false;
+    // The same for the old-old level (backward, Crank-Nicolson).
+    bool U00Held_ = false;
+    // Crank-Nicolson's ddtCorrDdt0(rho,U) on the ghost cells, once U was held.
+    Array<Vec3> cnUGhost_;
+    long long cnUGhostStep_ = -1;
+    bool cnUGhostSet_ = false;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's

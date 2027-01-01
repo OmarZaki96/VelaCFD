@@ -1156,6 +1156,47 @@ void OutletMappedUniformInletHeatAdditionPatchField::updateCoeffs(const PatchUpd
     fillArray(refValue(), size_, static_cast<scalar>(value));
 }
 
+// ------------------------------------------------------- meanInletOutlet
+namespace {
+PatchFieldSpec<scalar> meanInletOutletSpec(PatchFieldSpec<scalar> s) {
+    // With a value entry the face starts at that value (refValue = value);
+    // without one it starts from the cells (startFromCells below).
+    s.inletValue = s.value.empty() ? std::vector<scalar>(1, scalar(0)) : s.value;
+    return s;
+}
+
+scalar meanInletOutletSum(const FvMeshView m, label n, label start, const scalar* cells) {
+    return parallel_sum<scalar>(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            return m.magSf[f] * (cells ? cells[m.owner[f]] : scalar(1));
+        });
+}
+}  // namespace
+
+MeanInletOutletPatchField::MeanInletOutletPatchField(const FvContext& ctx, label patchi,
+                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::inletOutlet, meanInletOutletSpec(spec), "meanInletOutlet") {
+    // OpenFOAM evaluates it without a value entry, at read time, before the
+    // flux it looks up exists, and stops.
+    if (spec.value.empty())
+        io::refuse("meanInletOutlet", "patch " + patchName(ctx, patchi) +
+                                          ": no value entry (OpenFOAM needs one: it evaluates the condition "
+                                          "before the flux exists)");
+}
+
+void MeanInletOutletPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!args.internal) throw std::logic_error("meanInletOutlet: updateCoeffs without the cell values");
+    // As OpenFOAM: gSum(magSf psi_P)/gSum(magSf) on the current geometry,
+    // clamped to [0, 1].
+    const FvMeshView m = ctx_.mesh().view();
+    const scalar* cells = static_cast<const scalar*>(args.internal);
+    const scalar sum = parallel::sum(size_ > 0 ? meanInletOutletSum(m, size_, start_, cells) : scalar(0));
+    const scalar area = parallel::sum(size_ > 0 ? meanInletOutletSum(m, size_, start_, nullptr) : scalar(0));
+    if (size_ > 0) fillArray(refValue(), size_, std::min(std::max(sum / area, scalar(0)), scalar(1)));
+    MixedPatchField<scalar>::updateCoeffs(args);
+}
+
 // ------------------------------------------------------- wallHeatTransfer
 namespace {
 PatchFieldSpec<scalar> wallHeatTransferSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
@@ -2215,12 +2256,15 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     // OpenFOAM evaluates the condition at construction, whatever the file's
     // "value" says: the uniform profile here, the extrapolated one through
     // updateOnConstruction().
-    if (size_ > 0 && !deferred_) {
-        const scalar* rhof = densityField();
+    // Every processor joins the density sum, also one without faces of the
+    // patch (a decomposed restart builds U_0 after rho exists: the
+    // processors with inlet faces waited for the others).
+    if (!deferred_) {
+        const scalar* rhof = size_ > 0 ? densityField() : nullptr;
         const scalar rhoArea =
             hasDensityField() ? rhoAreaSum(ctx.mesh().view(), start_, size_, rhof, 1) : rho0() * area_;
         const scalar Un = -flowRate_->value(ctx.registry().time()) / rhoArea;
-        uniformNormalKernel(ctx.mesh().view(), start_, size_, Un, refValue().data());
+        if (size_ > 0) uniformNormalKernel(ctx.mesh().view(), start_, size_, Un, refValue().data());
     }
 }
 
@@ -6051,7 +6095,7 @@ PatchFieldSpec<T> uniformGradientSpec(const FvContext& ctx, label patchi, PatchF
     // v1912 evaluates at construction (the gradient applied at once), and so
     // does v2412 without a `value` entry; with one, v2412 keeps it with a
     // zero gradient until the first update.
-    if (io::v2412Dialect() && d.found("value"))
+    if (io::esiSince(2306) && d.found("value"))
         s.gradient = {FieldTraits<T>::uniform(0)};
     else
         s.gradient = {Function1<T>::New("uniformGradient", d)->value(ctx.registry().time())};

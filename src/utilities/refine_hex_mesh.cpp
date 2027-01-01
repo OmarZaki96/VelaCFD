@@ -328,7 +328,7 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
         // Volume fields of the start time (v2412 cases): read per class,
         // mapped (a refined cell's children and split faces copy their
         // parent's values) and written with the mesh.
-        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        const bool esi2412 = io::esiSince(2006);  // (fields mapped in every ESI release from v2006)
         const fs::path fieldDir = root / td.name / regionDir;
         std::vector<std::pair<std::string, std::string>> fieldFiles;  // name, class
         if (fs::is_directory(fieldDir)) {
@@ -485,6 +485,7 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
                         for (int k = 0; k < nc; ++k) pi.push_back(cellValues[static_cast<std::size_t>(c * nc + k)]);
                     }
                     writtenForm(pd, pi, nc, op.size, true, wo, path + ": patch " + op.name, kTool, name);
+                    spaceIfGeneric(pd, f.className, {}, wo);
                     if (op.size == 0) {
                         // An empty Field is written as an empty list, never "uniform".
                         std::vector<std::pair<std::string, io::TokenList>> uniforms;

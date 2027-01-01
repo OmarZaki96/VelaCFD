@@ -3064,9 +3064,12 @@ void KinematicCloud::readProperties() {
         const std::string cm = sm.getOrDefault<std::string>("collisionModel", "none");
         if (cm == "pairCollision") {
             const io::Dictionary& cp = dict.subDict("constantProperties");
+            std::vector<parallel::ProcessorPatch> pps;
+            if (parallel::active()) pps = parallel::processorPatches(mesh_.mesh(), case_.meshExtras());
             collision_ = std::make_unique<PairCollision>(sm.subDict("pairCollisionCoeffs"), mesh_,
                                                          static_cast<scalar>(cp.get<double>("youngsModulus")),
-                                                         static_cast<scalar>(cp.get<double>("poissonsRatio")), rel);
+                                                         static_cast<scalar>(cp.get<double>("poissonsRatio")), rel,
+                                                         &pps);
             collision_->setFoundation(foundation_);
         } else if (cm != "none") {
             refuse("collisionModel", rel + ": collision model " + cm + " is not supported yet (none, pairCollision)");
@@ -3409,10 +3412,6 @@ void KinematicCloud::readProperties() {
         // angular momentum and torque too: not done, refused on a hit).
         rulesHost_[i].symmetry = (t == "symmetry" || t == "symmetryPlane") && !colliding_;
         rulesHost_[i].transfer = t == "processor" || t == "processorCyclic" ? 1 : 0;
-        // MPPIC averaging and packing models across the couple: not done.
-        if (mppicCloud_ && (t == "cyclic" || t == "processorCyclic") && pm.patches[i].size > 0)
-            refuse("patches", "cloud " + name_ + ": patch " + pm.patches[i].name + ": MPPIC parcels on " + t +
-                                  " patches are not supported yet");
     }
     if (parallel::active()) procPatches_ = parallel::processorPatches(pm, case_.meshExtras());
     auto interactionKind = [&](const std::string& type, const std::string& where) {
@@ -4074,7 +4073,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     // second parcel. Its dry/wet splash absorptions go through
     // KinematicSurfaceFilm::absorbInteraction, which gives the film no
     // energy (v1912's ThermoSurfaceFilm gave mass*hs).
-    const bool fV2412 = filmK && (film_.areaFilm || (!film_.of13 && io::v2412Dialect()));
+    const bool fV2412 = filmK && (film_.areaFilm || (!film_.of13 && io::esiSince(2112)));
     const double fDMinS = fV2412 ? film_.dMinSplash : -1.0, fDMaxS = fV2412 ? film_.dMaxSplash : -1.0;
     const int fPps = film_.parcelsPerSplash;
     const bool fOf13 = filmK && film_.of13;
@@ -7601,7 +7600,7 @@ Vec3 KinematicCloud::randomPointInCell(label cell) {
     // Draw order: s, t, u from v2412 on; v1912's argument list is evaluated
     // from the right.
     double r[3];
-    if (!foundation_ && io::v2412Dialect())
+    if (io::esiSince(2006))
         for (int i = 0; i < 3; ++i) r[i] = rnd_.sample01();
     else
         for (int i = 2; i >= 0; --i) r[i] = rnd_.sample01();
@@ -9399,9 +9398,9 @@ void KinematicCloud::halfStep(scalar dt) {
 }
 
 bool KinematicCloud::mppicV2412() const {
-    // OpenFOAM v2412 folds MPPICCloud into KinematicCloud (the corrections
+    // OpenFOAM v2012 folds MPPICCloud into KinematicCloud (the corrections
     // act inside the move); a thermo cloud keeps v1912's MPPIC motion.
-    return mppic_ && !foundation_ && !collision_ && reacting_.kind == CloudKind::kinematic && io::v2412Dialect();
+    return mppic_ && !foundation_ && !collision_ && reacting_.kind == CloudKind::kinematic && io::esiSince(2012);
 }
 
 void KinematicCloud::mppicMotion(scalar dt) {
@@ -10317,7 +10316,7 @@ void KinematicCloud::info() const {
     // v2412 SurfaceFilmModel::info also gives the mass absorbed (v1912 and
     // OpenFOAM 13's cloudFilmTransfer do not).
     const FilmCounts fc = film_.interaction >= 0 ? filmCountsTotal() : FilmCounts{};
-    if (film_.interaction >= 0 && (film_.areaFilm || (!film_.of13 && io::v2412Dialect())))
+    if (film_.interaction >= 0 && (film_.areaFilm || (!film_.of13 && io::esiSince(2112))))
         log_ << "    Surface film:\n      - parcels absorbed            = " << fc.transferred
              << "\n      - mass absorbed               = " << num(fc.mass)
              << "\n      - parcels ejected             = " << fc.injected
@@ -12200,7 +12199,7 @@ KinematicCloud::Objects KinematicCloud::objects() const {
         o.vectors.push_back({"torque", h.torque});
     }
     // v2412 KinematicParcel writes UCorrect for every cloud (zero outside MPPIC).
-    if (mppic_ || writeUCorrect_ || io::v2412Dialect())
+    if (mppic_ || writeUCorrect_ || io::esiSince(2012))
         o.vectors.push_back({"UCorrect", h.UCorrect.size() == np ? h.UCorrect : std::vector<Vec3>(np)});
     if (reacting_.kind != CloudKind::kinematic) {
         o.scalars.push_back({"T", dbl(h.T)});
@@ -12532,7 +12531,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         writeList(out + "/position0", "vectorField", loc, "position0", p0, vec);
     }
     const HostParcels h = parcels_.download();
-    if (mppic_ || writeUCorrect_ || io::v2412Dialect()) {
+    if (mppic_ || writeUCorrect_ || io::esiSince(2012)) {
         const std::size_t nw = h.U.size();
         writeList(out + "/UCorrect", "vectorField", loc, "UCorrect",
                   h.UCorrect.size() == nw ? h.UCorrect : std::vector<Vec3>(nw), vec);
@@ -12782,7 +12781,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 os << "surfaceFilmModel\n{\n    " << film_.model << "\n    {\n        nParcelsTransferred "
                    << fc.transferred << ";\n        nParcelsInjected " << fc.injected << ";\n        massTransferred "
                    << fmt(fc.mass, prec) << ";\n        nParcelsSplashed " << fc.splashed << ";\n    }\n}\n\n";
-            else if (film_.interaction >= 0 && !film_.of13 && io::v2412Dialect())
+            else if (film_.interaction >= 0 && !film_.of13 && io::esiSince(2112))
                 os << "surfaceFilmModel\n{\n    thermoSurfaceFilm\n    {\n        nParcelsTransferred "
                    << fc.transferred << ";\n        nParcelsInjected " << fc.injected << ";\n        massTransferred "
                    << fmt(fc.mass, prec) << ";\n        nParcelsSplashed " << fc.splashed << ";\n    }\n}\n\n";
@@ -13012,7 +13011,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         }
         // v2412 KinematicCloud: the mass the parcels hand to the carrier
         // (transferToCarrier; no Vela cloud does, so it stays zero).
-        if (io::v2412Dialect())
+        if (io::esiSince(2312))
             writeField("rhokTrans", "volScalarField::Internal", "[1 0 0 0 0 0 0]", value(nullptr, 0, 1));
         if (reacting_.kind != CloudKind::kinematic) {
             // ThermoCloud: hsCoeff, hsTrans; ReactingCloud: rhoTrans_<specie>.

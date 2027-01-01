@@ -6,7 +6,9 @@
 // models), written from their documented equations.
 #include "vela/lagrangian/mppic.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <type_traits>
 #include <stdexcept>
 
 #include "buckets.hpp"
@@ -16,6 +18,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/mppic_kernels.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/parallel/shared_points.hpp"
 
 namespace vela::lagrangian {
@@ -58,7 +61,11 @@ MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::strin
     : mesh_(mesh), g_(g), rnd_(rnd) {
     if (io::foundationDialect()) small_ = scalar(2.2204460492503131e-16);
     const io::Dictionary& sol = dict.subDict("solution");
-    const std::string am = sol.get<std::string>("averagingMethod");
+    // AveragingMethod::New: required up to v2006 and in OpenFOAM 13/14;
+    // "basic" when absent from v2106.
+    const std::string am = io::esiSince(2106) && !sol.found("averagingMethod")
+                               ? std::string("basic")
+                               : sol.get<std::string>("averagingMethod");
     if (am == "dual")
         dual_ = 1;
     else if (am == "basic")
@@ -166,6 +173,13 @@ MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::strin
             }
         }
         Vdual_.assign(vd);
+        buildCyclicGroups();
+        if (!cycStart_.empty()) {
+            // Dual's constructor syncs the point volumes too.
+            std::vector<scalar> h = Vdual_.toHost();
+            syncCyclic(h);
+            Vdual_.assign(h);
+        }
     }
     if (packing_ == 2) {
         // The face area vectors as face::areaNormal sums them: one triangle
@@ -204,9 +218,116 @@ MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::strin
 
 MPPIC::~MPPIC() = default;
 
+namespace {
+Tensor tmul(const Tensor& a, const Tensor& b) {
+    return {a.xx * b.xx + a.xy * b.yx + a.xz * b.zx, a.xx * b.xy + a.xy * b.yy + a.xz * b.zy,
+            a.xx * b.xz + a.xy * b.yz + a.xz * b.zz, a.yx * b.xx + a.yy * b.yx + a.yz * b.zx,
+            a.yx * b.xy + a.yy * b.yy + a.yz * b.zy, a.yx * b.xz + a.yy * b.yz + a.yz * b.zz,
+            a.zx * b.xx + a.zy * b.yx + a.zz * b.zx, a.zx * b.xy + a.zy * b.yy + a.zz * b.zy,
+            a.zx * b.xz + a.zy * b.yz + a.zz * b.zz};
+}
+}  // namespace
+
+// The coupled point groups of the cyclic patches (cyclicPolyPatch::
+// coupledPoints: face i of one side against face i of the other, vertex j
+// against vertex (n - j) % n), joined over all cyclic pairs, so a point on
+// two cyclic pairs (an edge of a doubly periodic box) groups its four
+// copies.
+void MPPIC::buildCyclicGroups() {
+    using sz = std::size_t;
+    const PolyMesh& m = mesh_.mesh();
+    const label np = m.nPoints();
+    struct Edge {
+        label to;
+        Tensor F;  // value at `from` (its frame) = F . value at `to`
+    };
+    std::vector<std::vector<Edge>> adj(static_cast<sz>(np));
+    bool any = false;
+    for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+        const Patch& p = m.patches[pi];
+        if (p.type != "cyclic" || p.size == 0) continue;
+        std::size_t ni = m.patches.size();
+        for (std::size_t k = 0; k < m.patches.size(); ++k)
+            if (m.patches[k].name == p.coupling.neighbourPatch) ni = k;
+        if (ni == m.patches.size() || ni < pi || m.patches[ni].size != p.size) continue;
+        const Patch& n = m.patches[ni];
+        bool identity = true;
+        const Tensor F = cyclicForwardTransform(m, mesh_.geometry(), p, n, identity);
+        // Rotational cyclics: vector averages are turned into each copy's
+        // frame (syncPointData with mapDistribute::transform).
+        (void)identity;
+        for (label i = 0; i < p.size; ++i) {
+            const label fa = p.start + i, fb = n.start + i;
+            const label na = m.faceSize(fa);
+            if (na != m.faceSize(fb)) continue;
+            const label* va = m.face(fa);
+            const label* vb = m.face(fb);
+            for (label j = 0; j < na; ++j) {
+                const label a = va[j], b = vb[(na - j) % na];
+                adj[static_cast<sz>(a)].push_back({b, F});
+                adj[static_cast<sz>(b)].push_back({a, transpose(F)});
+                any = true;
+            }
+        }
+    }
+    if (!any) return;
+    const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    std::vector<char> seen(static_cast<sz>(np), 0);
+    cycR_.assign(static_cast<sz>(np), I);
+    for (label p0 = 0; p0 < np; ++p0) {
+        if (seen[static_cast<sz>(p0)] || adj[static_cast<sz>(p0)].empty()) continue;
+        // p0 is the group's lowest label (ascending scan): its frame.
+        std::vector<label> group{p0}, queue{p0};
+        seen[static_cast<sz>(p0)] = 1;
+        for (std::size_t q = 0; q < queue.size(); ++q) {
+            const label x = queue[q];
+            for (const Edge& e : adj[static_cast<sz>(x)]) {
+                if (seen[static_cast<sz>(e.to)]) continue;
+                seen[static_cast<sz>(e.to)] = 1;
+                // value in p0's frame = R_x . value at x = R_x . F . value at e.to
+                cycR_[static_cast<sz>(e.to)] = tmul(cycR_[static_cast<sz>(x)], e.F);
+                queue.push_back(e.to);
+                group.push_back(e.to);
+            }
+        }
+        std::sort(group.begin() + 1, group.end());
+        cycStart_.push_back(static_cast<label>(cycPoints_.size()));
+        cycPoints_.insert(cycPoints_.end(), group.begin(), group.end());
+    }
+    cycStart_.push_back(static_cast<label>(cycPoints_.size()));
+}
+
+// globalMeshData::syncPointData with plusEqOp over the cyclic groups: the
+// first point's value plus the others' (turned into its frame), then the
+// sum back to every point (turned into each one's frame).
+template <class T>
+void MPPIC::syncCyclic(std::vector<T>& v) const {
+    if (cycStart_.empty()) return;
+    for (std::size_t g = 0; g + 1 < cycStart_.size(); ++g) {
+        const label b = cycStart_[g], e = cycStart_[g + 1];
+        T sum = v[static_cast<std::size_t>(cycPoints_[static_cast<std::size_t>(b)])];
+        for (label k = b + 1; k < e; ++k) {
+            const label p = cycPoints_[static_cast<std::size_t>(k)];
+            if constexpr (std::is_same_v<T, Vec3>)
+                sum += dot(cycR_[static_cast<std::size_t>(p)], v[static_cast<std::size_t>(p)]);
+            else
+                sum += v[static_cast<std::size_t>(p)];
+        }
+        for (label k = b; k < e; ++k) {
+            const label p = cycPoints_[static_cast<std::size_t>(k)];
+            if constexpr (std::is_same_v<T, Vec3>)
+                v[static_cast<std::size_t>(p)] = dot(transpose(cycR_[static_cast<std::size_t>(p)]), sum);
+            else
+                v[static_cast<std::size_t>(p)] = sum;
+        }
+    }
+}
+
 void MPPIC::setProcessorPatches(const std::vector<parallel::ProcessorPatch>& patches) {
     if (!dual_) return;
-    shared_ = std::make_unique<parallel::SharedPoints>(mesh_.mesh(), patches);
+    if (parallel::rotationalProcessorCyclics(patches, mesh_.geometry()))
+        refuse("patches", "MPPIC parcels on rotational cyclic patches split between processors are not supported yet");
+    shared_ = std::make_unique<parallel::SharedPoints>(mesh_.mesh(), patches, true);
     // Dual: the point volumes summed over the processors sharing a point.
     const auto h = Vdual_.toHost();
     std::vector<double> v(h.begin(), h.end());
@@ -216,6 +337,11 @@ void MPPIC::setProcessorPatches(const std::vector<parallel::ProcessorPatch>& pat
 
 template <class T>
 void MPPIC::syncDual(AvgField<T>& f) const {
+    if (dual_ && !cycStart_.empty()) {
+        std::vector<T> h = f.dual.toHost();
+        syncCyclic(h);
+        f.dual.assign(h);
+    }
     if (!dual_ || !shared_) return;
     constexpr int nComp = sizeof(T) / sizeof(scalar);
     const auto h = f.dual.toHost();

@@ -1,0 +1,1 @@
+- areaWrite follows each ESI release: the area mesh is "faMesh" until v2312 and "region0" from v2406 (v2406 cases wrote nothing for `areas (region0)` and named the output faMesh), ensight is binary by default from v2312 (was from v2306), and the state file has the writer-cache form from v2012 with unquoted types until v2312.

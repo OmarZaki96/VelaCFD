@@ -416,6 +416,13 @@ public:
     // Decides for the current time; call once per time step.
     bool check(const Host& host);
     bool onEnd() const { return kind_ == Kind::onEnd; }
+    // OpenFOAM timeControl::timeToNextAction: adjustableRunTime only.
+    double timeToNextAction(const Host& host) const;
+    // OpenFOAM 14 functionObjectList::start runs execute() and write()
+    // through the controls: a timeStep control with an interval acts at the
+    // start time only when its time index is a multiple (a restart from an
+    // odd step does not). OpenFOAM 13 always acts there.
+    bool atStartTimeStep(const Host& host) const;
     // runTime/adjustableRunTime intervals are user times (OpenFOAM's
     // userTimeToTime): converted once the host is known.
     void toTime(const Host& host) {
@@ -425,6 +432,7 @@ public:
 private:
     enum class Kind { timeStep, writeTime, runTime, clockTime, cpuTime, onEnd, none };
     Kind kind_ = Kind::timeStep;
+    bool adjustable_ = false;  // adjustableRunTime (the time step lands on its times)
     double interval_ = 1;
     long long counter_ = 0;
     long long lastIndex_ = 0;
@@ -635,6 +643,8 @@ public:
     void end();
     // The smallest of the objects' maxDeltaT (OpenFOAM 13 foamRun).
     double maxDeltaT(double t, double co, double dt) const;
+    // OpenFOAM functionObjectList::timeToNextAction (1e300: none).
+    double timeToNextAction() const;
     // Fields to write with the solver's fields.
     std::vector<io::FieldData> writeData() const;
     // Adaptive refinement (see FunctionObject::supportsMeshChange): the
@@ -646,6 +656,16 @@ public:
 
 private:
     void writeState() const;
+    // Where triggerIndex goes in the state dictionary: OpenFOAM keeps the
+    // order entries were added, so it follows the entries there when it was
+    // first set: those made at construction and the write-time ones of the
+    // objects that had written by then (triggerAfter_, -1 entries until it
+    // is set).
+    void noteTrigger() const;
+    mutable bool triggerNoted_ = false;
+    // A restart's state dictionary: the entries before triggerIndex.
+    std::vector<std::string> restartBeforeTrigger_;
+    bool restartTrigger_ = false;
     struct Item;
     Host& host_;
     std::vector<std::unique_ptr<Item>> items_;

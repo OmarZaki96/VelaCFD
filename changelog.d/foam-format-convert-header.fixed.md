@@ -1,0 +1,1 @@
+- `vela foamFormatConvert` writes the FoamFile header as ESI releases from v2106 do: `arch` in ascii files too, with `arch` and `note` ahead of `class`.

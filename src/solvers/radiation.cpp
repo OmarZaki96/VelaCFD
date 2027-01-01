@@ -97,9 +97,22 @@ double solarHour(double startHour, double t) {
 // start time when the file is there (v1912's P1 since its patch release
 // 200626), so a restart's first step sees the written qr (temperature walls
 // use it before the radiation is solved again); else it starts at zero.
-std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime) {
-    if (c.hasField("qr", startTime)) {
+//
+// viewFactorWalls (solarLoad): a greyDiffusiveRadiationViewFactor wall is a
+// fixedValue there that only the viewFactor model drives; under solarLoad
+// it keeps the value read (its qro is read and unused), as a calculated
+// patch does.
+std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
+                                            bool read = true, bool viewFactorWalls = false) {
+    if (read && c.hasField("qr", startTime)) {
         io::FieldData d = c.readField("qr", startTime);
+        for (io::PatchFieldData& p : d.patches)
+            if (viewFactorWalls && (p.type == "greyDiffusiveRadiationViewFactor" || p.type == "calculated")) {
+                // (a viewFactor case's qro left on a calculated patch is
+                // ignored as well)
+                if (const io::Entry* q = p.dict.findEntry("qro")) q->markUsed();
+                p.type = "calculated";
+            }
         for (const io::PatchFieldData& p : d.patches)
             if (p.type != "calculated" && !fv::isConstraintPatchType(p.type))
                 io::refuse("radiation", startTime + "/qr, patch " + p.name + ": type " + p.type +
@@ -644,7 +657,10 @@ void P1::calculate(bool finalIter) {
                   // boundary, so a processor face interpolates this side's
                   // gammaRad with 1/(3 aCont + sigmaEff + a0) (the patch
                   // value), not with the neighbour cell's.
-                  fv::surfaceScalarField gf = fv::fvc::interpolate(*gammaField_);
+                  const fv::LaplacianScheme ls = schemes.laplacian("laplacian(gammaRad,G)");
+                  const bool harmonic = ls.harmonic;
+                  fv::surfaceScalarField gf =
+                      harmonic ? fv::fvc::interpolateHarmonic(*gammaField_) : fv::fvc::interpolate(*gammaField_);
                   const FvMeshView mv = ctx_.mesh().view();
                   const label* pf = procFaces_.data();
                   const scalar* g = gammaField_->internal().data();
@@ -654,10 +670,11 @@ void P1::calculate(bool finalIter) {
                       procFaces_.size(), VELA_LAMBDA(label k) {
                           const label fi = pf[k];
                           const scalar w = mv.weights[fi];
-                          v[fi] = w * g[mv.owner[fi]] + (scalar(1) - w) * gc;
+                          const scalar gp = g[mv.owner[fi]];
+                          v[fi] = harmonic ? 1 / ((scalar(1) - w) * (1 / gp) + w * (1 / gc))
+                                           : w * gp + (scalar(1) - w) * gc;
                       });
-                  return fv::fvm::laplacian(gf, *G_, schemes.laplacian("laplacian(gammaRad,G)"),
-                                            schemes.grad("grad(G)"));
+                  return fv::fvm::laplacian(gf, *G_, ls, schemes.grad("grad(G)"));
               }()
             : fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"), schemes.grad("grad(G)"));
     GEqn.negate();
@@ -2311,7 +2328,7 @@ public:
     // embedded: the solar part of viewFactor (useSolarLoad), which takes
     // only the direct (and reflected) flux of each band.
     SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
-              long long solverFreq, bool embedded = false);
+              long long solverFreq, bool embedded = false, const std::string& startTime = "");
 
     // EEqn += Ru: the sunlight absorbed by walls whose qr is not coupled
     // (v1912 deposits it in the wall's cell).
@@ -2397,7 +2414,7 @@ private:
 };
 
 SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
-                     long long solverFreq, bool embedded)
+                     long long solverFreq, bool embedded, const std::string& startTime)
     : Radiation(solverFreq), ctx_(ctx), log_(log) {
     if (!embedded) log_ << "Selecting radiationModel solarLoad\n";
     if (!embedded)
@@ -2700,7 +2717,10 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
                 std::make_unique<fv::volScalarField>(ctx, "qreflective_" + std::to_string(b), scalar(0), "calculated"));
     }
 
-    qr_ = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+    // qr is READ_IF_PRESENT in every version: a restart's walls (external
+    // and coupled temperature conditions with qr) see the written flux on
+    // the first step, before the load is calculated again.
+    qr_ = startQr(ctx, c, startTime, !embedded && !startTime.empty(), true);
     for (std::size_t b = 0; b < spectral_.size(); ++b)
         qprimary_.push_back(
             std::make_unique<fv::volScalarField>(ctx, "qprimaryRad_" + std::to_string(b), scalar(0), "calculated"));
@@ -3410,7 +3430,7 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
     if (model == "laserDTRM")
         r = makeLaserDTRM(ctx, c, schemes, thermo, log, d, freq);
     else if (model == "solarLoad")
-        r = std::make_unique<SolarLoad>(ctx, c, log, d, freq);
+        r = std::make_unique<SolarLoad>(ctx, c, log, d, freq, false, startTime);
     else if (model == "viewFactor")
         r = std::make_unique<ViewFactor>(ctx, c, startTime, thermo, log, d, freq);
     else if (model == "fvDOM")

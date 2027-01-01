@@ -1,0 +1,1 @@
+- In ESI cases from v2006, the `log` and `pow` function objects without a `result` entry now write their field under OpenFOAM's name, the expression itself (for example `((1*log(max(k,1e-15)))+0)`), instead of `log(k)`. Scripts and later function objects that look the field up by OpenFOAM's name now find it.

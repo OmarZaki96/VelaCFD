@@ -86,6 +86,7 @@ MPPICInterSolver::MPPICInterSolver(const std::string& caseDir, std::ostream& log
     V_.assign(mesh_->hostGeometry().cellVolumes);
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_, false);
     log_ << "Constructing kinematicCloud \n";
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(kCloudName, case_, *trackMesh_, g_, log_, "", true);
     alphacMin_ = scalar(1) - cloud_->alphaMax();

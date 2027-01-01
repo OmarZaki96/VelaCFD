@@ -288,7 +288,7 @@ def body(p):
     t = re.sub(r'/\*.*?\*/', '', open(p).read(), flags=re.S)
     t = re.sub(r'FoamFile\s*\{[^}]*\}', '', t, count=1)
     return re.sub(r'//[^\n]*', '', t)
-faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
 own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
 bnd = {n: (int(s), int(c)) for n, c, s in re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())}
 cz = open(d + '/cellZones').read()

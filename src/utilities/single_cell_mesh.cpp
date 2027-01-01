@@ -295,8 +295,10 @@ int runSingleCellMesh(const std::vector<std::string>& argv) {
                             for (int k = 0; k < nc; ++k) pi.push_back(cells[static_cast<std::size_t>(c * nc + k)]);
                         }
                         try {
-                            if (!libForm[p])
+                            if (!libForm[p]) {
                                 writtenForm(pd, pi, nc, mp.size, true, wo, path + ": patch " + mp.name, kTool, f.name);
+                                spaceIfGeneric(pd, f.className, libNames, wo);
+                            }
                         } catch (const io::UnsupportedError&) {
                             throw;
                         } catch (const std::exception& e) {

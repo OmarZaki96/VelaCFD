@@ -7,7 +7,6 @@
 // device kernels.
 #include <cfloat>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -127,6 +126,11 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
       R_(solvers::makeVolField<SymmTensor>(mc.U.context(), RData_)),
       k_(mc.U.context(), "k", scalar(0), "calculated") {
     mc.U.context().registry().add(k_);
+    // A restart with a backward ddt: OpenFOAM wrote R's old time as R_0 and
+    // reads it back (the registry's restart seeding covers scalar and vector
+    // fields only).
+    if (mc.caseRef.hasField(RData_.name + "_0", mc.startTime))
+        solvers::seedOldTime(R_, mc.caseRef.readField(RData_.name + "_0", mc.startTime));
     // OpenFOAM 13 defaults couplingFactor to 1 (v1912: 0).
     couplingFactor_ = coeff(coeffs, "couplingFactor", foundation_ ? 1 : 0);
     if (couplingFactor_ < 0 || couplingFactor_ > 1)
@@ -594,7 +598,31 @@ fv::VolField<SymmTensor> ReynoldsStress::stressDiffusivity(const std::string& na
             d.zz = d.zz + nu;
             db[b] = rbd ? rbd[b] * d : d;
         });
-    D.updateGhosts();
+    // Decomposed OpenFOAM 13/14 runs: the result's processor values come
+    // from its operands' processor values, and epsilon's are still those of
+    // its last evaluation in the epsilon equation (the wall function has
+    // changed the wall cells since: LRR::correct).
+    const Array<label> slots = foundation_ ? processorGhostSlots() : Array<label>();
+    if (slots.size() == 0) {
+        D.updateGhosts();
+        return D;
+    }
+    k_.updateGhosts();
+    epsilon.updateGhosts();
+    R_.updateGhosts();
+    if (rhoF) rhoF->updateGhosts();
+    const label* sl = slots.data();
+    parallel_for(
+        slots.size(), VELA_LAMBDA(label j) {
+            const label g = sl[j];
+            SymmTensor d = (C * (ki[g] / ei[g])) * ri[g];
+            const scalar nu = vc ? vc[g] : nu0;
+            d.xx = d.xx + nu;
+            d.yy = d.yy + nu;
+            d.zz = d.zz + nu;
+            di[g] = rc ? rc[g] * d : d;
+        });
+    D.holdProcessorGhostsAsComputed();
     return D;
 }
 
@@ -735,6 +763,13 @@ void LRR::correct(bool finalIter) {
     const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Array<Tensor>& gradU = gradUf.internal();
     production(gradU, P, G);
+    // Decomposed OpenFOAM 13/14 runs: epsilon's processor values stay those
+    // of its last evaluation while the wall function changes the wall cells
+    // (as KEpsilon::epsilonWallFunction); the epsilon solve thaws them.
+    if (foundation_ && !epsWallPatches_.empty()) {
+        const Array<label> slots = processorGhostSlots();
+        if (slots.size() > 0 && !epsilon_.ghostsFrozen()) epsilon_.freezeGhosts(slots);
+    }
     if (foundation_)
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
     else
@@ -780,9 +815,19 @@ void LRR::correct(bool finalIter) {
     correctWallShearStress();
 }
 
+void ReynoldsStress::appendROldTime(std::vector<io::FieldData>& out, std::size_t rIndex) const {
+    // With a backward or Crank-Nicolson ddt OpenFOAM also writes R_0.
+    const fv::DdtScheme::Kind k = schemes_.ddt("ddt(" + R_.name() + ")").kind;
+    if ((k == fv::DdtScheme::Kind::backward || k == fv::DdtScheme::Kind::CrankNicolson) && R_.nOldTimes() >= 1)
+        out.push_back(solvers::toOldTimeFieldData(R_, out[rIndex]));
+}
+
 std::vector<io::FieldData> LRR::writeData() const {
-    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(R_, RData_),
-            solvers::toFieldData(epsilon_, epsData_), solvers::toFieldData(k_, solvers::dimensions(0, 2, -2))};
+    std::vector<io::FieldData> out{solvers::toFieldData(nut_, nutData_), solvers::toFieldData(R_, RData_),
+                                   solvers::toFieldData(epsilon_, epsData_),
+                                   solvers::toFieldData(k_, solvers::dimensions(0, 2, -2))};
+    appendROldTime(out, 1);
+    return out;
 }
 
 // ================================================== DeardorffDiffStress
@@ -821,7 +866,7 @@ DeardorffDiffStress::~DeardorffDiffStress() = default;
 
 void DeardorffDiffStress::updateEpsilon() {
     const fv::FvView v = k_.context().view();
-    const scalar Ce = CeEpsilon_, small = kSmall;
+    const scalar Ce = CeEpsilon_, small = foundation_ ? scalar(DBL_EPSILON) : kSmall;  // the delta's boundary value
     const scalar* d = delta_.data();
     const scalar* ki = k_.internal().data();
     const scalar* kb = k_.boundary().data();
@@ -831,11 +876,30 @@ void DeardorffDiffStress::updateEpsilon() {
     parallel_for(
         v.nBoundaryFaces,
         VELA_LAMBDA(label b) { eb[b] = v.boundaryActive[b] != 0 ? Ce * kb[b] * std::sqrt(kb[b]) / small : scalar(0); });
+    // Decomposed OpenFOAM 13/14 runs: the LES delta's boundary values,
+    // processor patches included, stay those of its construction (small:
+    // the deltas set only the cells), so epsilon = Ce k^1.5/delta has
+    // Ce k^1.5/small on the processor faces, k there being the
+    // neighbour's. (ESI's deltas correct their boundary conditions.)
+    const Array<label> slots = foundation_ ? processorGhostSlots() : Array<label>();
+    if (slots.size() == 0) return;
+    eps_.thawGhosts();
+    eps_.updateGhosts();
+    k_.updateGhosts();
+    const label* sl = slots.data();
+    const scalar* kg = k_.internal().data();
+    scalar* eg = eps_.internal().data();
+    parallel_for(
+        slots.size(), VELA_LAMBDA(label j) {
+            const label g = sl[j];
+            eg[g] = Ce * kg[g] * std::sqrt(kg[g]) / small;
+        });
+    eps_.holdProcessorGhostsAsComputed();
 }
 
 void DeardorffDiffStress::correctNut() {
     const fv::FvView v = k_.context().view();
-    const scalar Ck = Ck_, small = kSmall;
+    const scalar Ck = Ck_, small = foundation_ ? scalar(DBL_EPSILON) : kSmall;
     const scalar* d = delta_.data();
     const scalar* ki = k_.internal().data();
     const scalar* kb = k_.boundary().data();
@@ -903,7 +967,9 @@ void DeardorffDiffStress::correct(bool finalIter) {
 
 std::vector<io::FieldData> DeardorffDiffStress::writeData() const {
     // (OpenFOAM's DeardorffDiffStress writes no k.)
-    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(R_, RData_)};
+    std::vector<io::FieldData> out{solvers::toFieldData(nut_, nutData_), solvers::toFieldData(R_, RData_)};
+    appendROldTime(out, 1);
+    return out;
 }
 
 }  // namespace vela::models

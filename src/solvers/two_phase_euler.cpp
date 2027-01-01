@@ -1851,6 +1851,11 @@ public:
     const fv::volScalarField* mu() const override { return &ph().thermo->mu(); }
     const fv::volScalarField* laminarNu() const override { return ph().nu.get(); }
     const fv::surfaceScalarField* volumetricFlux() const override { return ph().phi.get(); }
+    // OpenFOAM 13 on a moving mesh: div(U) of the absolute phase flux.
+    const scalar* volumetricMeshPhi() const override {
+        static const bool relative = std::getenv("VELA_EULER_TURBULENCE_DIVU_RELATIVE") != nullptr;
+        return s_.of13_ && s_.meshMoving() && !relative && s_.meshPhi_.size() > 0 ? s_.meshPhi_.data() : nullptr;
+    }
     // fvm::ddt(alpha, rho, psi), Euler.
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override {
         const Phase& p = ph();
@@ -1863,11 +1868,14 @@ public:
         const scalar* r = p.thermo->rhoField()->internal().data();
         const scalar* r0 = p.rho0.data();
         const scalar* x0 = psi.oldTime().data();
+        // The old part in the old volumes (a deforming mesh: V0 != V).
+        static const bool staticOld = std::getenv("VELA_EULER_TURBULENCE_DDT_STATIC_OLD") != nullptr;
+        const scalar* Vo = staticOld ? v.m.V : v.m.V0;
         parallel_for(
             s_.ctx_->nCells(), VELA_LAMBDA(label c) {
                 const scalar V = v.m.V[c];
                 D[c] = rDt[c] * a[c] * r[c] * V + D[c];
-                S[c] = rDt[c] * a0[c] * r0[c] * x0[c] * V + S[c];
+                S[c] = rDt[c] * a0[c] * r0[c] * x0[c] * Vo[c] + S[c];
             });
     }
 
@@ -1883,7 +1891,9 @@ void TwoPhaseEulerSolver::ensureWallDistance() {
     PhaseServices svc(*this, 0);
     models::ModelContext mc{*phases_[0].U, *phases_[0].alphaRhoPhi, scalar(0), schemes_, svc,
                             case_,         startTimeName_,          *polyMesh_};
-    const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true);
+    // (On a moving mesh: from the mesh at the current points, as the phases'
+    // turbulence models do.)
+    const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true, nullptr, movedMesh_.get());
     yWall_ = std::make_unique<fv::volScalarField>(calculated(ctx, "yWall"));
     nWall_ = std::make_unique<fv::volVectorField>(calculatedV(ctx, "nWall"));
     yWall_->setInternal(w.cells);
@@ -2910,10 +2920,10 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             // restores only the old level afterwards: with Crank-Nicolson,
             // alpha1's old-old level is then the old level (two sub-steps)
             // or the result of sub-step n - 2.
-            // v2412's subCycleField creates the old-old level when it is
+            // From v2012, subCycleField creates the old-old level when it is
             // constructed and restores it (with the old one) afterwards: the
             // old-old level is then that of an ordinary field.
-            const bool esi2412 = !io::foundationLibraries() && io::v2412Dialect();
+            const bool esi2412 = !io::foundationLibraries() && io::esiSince(2012);
             if (cn_ && esi2412) (void)p1.alpha00.use(p1.alpha0);
             const bool shiftOldOld = cn_ && p1.alpha00.has && !esi2412;
             if (shiftOldOld && nAlphaSubCycles_ == 2) p1.alpha00.v = p1.alpha0.clone();

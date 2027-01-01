@@ -1,0 +1,1 @@
+- `icoReactingMultiphaseInterFoam` cases of OpenFOAM v2206 and later (v2412 and v2606 included): the interface normals and curvature come from phase fractions limited to 0 and 1, as in those versions. Where evaporation leaves a cell slightly outside that range, the surface tension there was up to twice too large.

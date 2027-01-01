@@ -33,6 +33,23 @@
 # janaf mixtures, the cell-by-cell heat of formation and equivalence ratio,
 # and the fu.u and ft.b equations (ft.b = fu.u at ignition); also fu.u and
 # ft.b compared.
+# Case "moving": the kernel case as a 2-D engine on a moving mesh: the
+# bottom is a multiValveEngine piston (crankConnectingRodMotion, 1500 rpm,
+# at mid-stroke it moves about 0.1 mm over the 8 steps of 0.02 CAD), the
+# right wall the sliding liner, isothermal walls (T fixed at 330 K) and the
+# ignition kernel on the piston; compared like the kernel case. It checks
+# the moving-mesh terms (Euler ddt with V0, the old level of fvc::ddt by
+# V0/V, the mesh-flux pressure work) and that the energy equations keep
+# ubRhoThermo's alpha.u/alpha.b of the last thermo correct on the walls.
+# Case "egr": the kernel case with exhaust gas (uInhomogeneousEGR fu.u and
+# egr.u, bInhomogeneous ft.b; the Gulder speed takes 1 - f egr), an open top
+# (b meanInletOutlet), kOmegaSST, equilibrium Xi (Gulder XiEq, cubic
+# profile), viscousHeating of both gases,
+# limitTemperature of each gas that clamps it (T.u 331, T.b 1900) and a
+# repeated ignition: combustionDuration ends with the reset (burnt gas back
+# into fu.u, egr.u and h.u), the next period ignites again (the burnt
+# fields keep their old levels); compared to 1e-8 (also omega, fu.u,
+# egr.u, ft.b).
 # writeObjects: every case writes U every 3 steps (writeObjects, between
 # write times); the flame's U at 3e-05 is compared to OpenFOAM's, cells
 # and patch types (the conditions of the start-time file).
@@ -62,6 +79,8 @@ QNAMES="bXiQdot tmp<bSource>"
 KEND=3.2e-05
 KNAMES="U p T.u T.b b rho Xi k epsilon nut alphat.u alphat.b"
 SNAMES="$KNAMES fu.u ft.b"
+ENAMES="U p T.u T.b b rho k omega nut alphat.u alphat.b fu.u egr.u ft.b"
+MEND=-89.84
 
 banner() {
     printf '/*---------------------------------------------------------------------------*\\\n'
@@ -499,6 +518,194 @@ END_OF_DICT
     fi
 }
 
+# The kernel case with exhaust gas: uInhomogeneousEGR unburnt gas (fu.u,
+# egr.u) and bInhomogeneous burnt gas, the top an open outlet (b
+# meanInletOutlet, inletOutlet gases), kOmegaSST, viscous heating of both
+# gases, limitTemperature on each gas that clamps it, and a repeated
+# ignition (period, combustionDuration) whose end resets the burnt gas
+# into the unburnt one (the EGR reset) before igniting again. Xi is the
+# equilibrium model with the Gulder XiEq and a cubic profile.
+setUpEgr() {  # dir
+    local c=$1
+    setUpKernel "$c"
+    janafMix "$c" u uRhoThermo uInhomogeneousEGR fuel 100.2 -27000 oxidant 28.85 -1000 products 28.4 -9800
+    janafMix "$c" b bRhoThermo bInhomogeneous fuel 100.2 -27000 oxidant 28.85 -1000 products 28.4 -9800
+    python3 - "$c" <<'END_OF_PY'
+import sys
+
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+s = s.replace("    walls { type wall; faces ((1 2 6 5) (3 7 6 2)); }",
+              "    walls { type wall; faces ((1 2 6 5)); }\n    outlet { type patch; faces ((3 7 6 2)); }")
+open(p, "w").write(s)
+outlet = {
+    "U": "outlet { type pressureInletOutletVelocity; value uniform (0 0 0); }",
+    "p": "outlet { type totalPressure; p0 uniform 1.1e5; value uniform 1.1e5; }",
+    "b": "outlet { type meanInletOutlet; value uniform 1; }",
+    "Xi": "outlet { type zeroGradient; }",
+    "T.u": "outlet { type inletOutlet; inletValue uniform 330; value uniform 330; }",
+    "T.b": "outlet { type inletOutlet; inletValue uniform 330; value uniform 330; }",
+    "fu.u": "outlet { type inletOutlet; inletValue uniform 0.05; value uniform 0.05; }",
+    "egr.u": "outlet { type inletOutlet; inletValue uniform 0.1; value uniform 0.1; }",
+    "ft.b": "outlet { type zeroGradient; }",
+    "k": "outlet { type inletOutlet; inletValue uniform 1.2; value uniform 1.2; }",
+    "omega": "outlet { type inletOutlet; inletValue uniform 125; value uniform 125; }",
+    "nut": "outlet { type calculated; value uniform 0; }",
+    "alphat.u": "outlet { type calculated; value uniform 0; }",
+    "alphat.b": "outlet { type calculated; value uniform 0; }",
+}
+def field(name, cls, dims, internal, walls):
+    hdr = open(c + "/0/b").read().split("dimensions")[0].replace("object b;", "object %s;" % name)
+    hdr = hdr.replace("class volScalarField;", "class %s;" % cls)
+    return hdr + ("dimensions %s;\ninternalField %s;\nboundaryField\n{\n"
+                  "    \"(left|bottom)\" { type symmetryPlane; }\n    walls { %s }\n    %s\n"
+                  "    sides { type empty; }\n}\n") % (dims, internal, walls, outlet[name])
+import os
+os.remove(c + "/0/epsilon")
+specs = {
+    "fu.u": ("volScalarField", "[]", "uniform 0.05", "type zeroGradient;"),
+    "egr.u": ("volScalarField", "[]", "uniform 0.1", "type zeroGradient;"),
+    "ft.b": ("volScalarField", "[]", "uniform 0", "type zeroGradient;"),
+    "omega": ("volScalarField", "[0 0 -1 0 0]", "uniform 125", "type zeroGradient;"),
+}
+for n, a in specs.items():
+    open(c + "/0/" + n, "w").write(field(n, *a))
+for n in ["U", "p", "b", "Xi", "T.u", "T.b", "k", "nut", "alphat.u", "alphat.b"]:
+    q = c + "/0/" + n
+    s = open(q).read()
+    i = s.index("    sides { type empty; }")
+    open(q, "w").write(s[:i] + "    " + outlet[n] + "\n" + s[i:])
+p = c + "/constant/momentumTransport"
+s = open(p).read()
+open(p, "w").write(s.replace("LaunderSharmaKE", "kOmegaSST"))
+p = c + "/system/fvSchemes"
+s = open(p).read()
+s = s.replace("    div(phi,epsilon) Gauss upwind;", "    div(phi,omega) Gauss upwind;")
+s = s.replace("    div(alphaPhi,K) Gauss linear;",
+              "    div(alphaPhi,K) Gauss linear;\n    div(alphaPhi,fu) Gauss linear;\n"
+              "    div(alphaPhi,egr) Gauss linear;\n    div(alphaPhi,ft) Gauss upwind;")
+s = s.replace("snGradSchemes { default corrected; }", "snGradSchemes { default corrected; }\nwallDist { method meshWave; }")
+open(p, "w").write(s)
+p = c + "/system/fvSolution"
+s = open(p).read()
+open(p, "w").write(s.replace('"(U|b|Xi|h.u|h.b|k|epsilon).*"', '"(U|b|Xi|h.u|h.b|fu.u|egr.u|ft.b|k|omega).*"'))
+p = c + "/constant/fvModels"
+s = open(p).read()
+s = s.replace("start 0; duration 2e-05; strength 1.5;",
+              "start 0; duration 1.2e-05; strength 1.5; period 2.4e-05; combustionDuration 1.2e-05;")
+s += "viscousHeating.u { type viscousHeating; phase u; }\nviscousHeating.b { type viscousHeating; phase b; }\n"
+open(p, "w").write(s)
+p = c + "/constant/combustionProperties"
+s = open(p).read()
+i = s.index("flameWrinkling")
+s = s[:i] + ("flameWrinkling\n{\n    model equilibrium;\n    eq { model Gulder; SuMin 0.001; }\n"
+             "    profile { model cubic; }\n}\n")
+open(p, "w").write(s)
+hdr = open(c + "/constant/fvModels").read().split("ignition")[0].replace("object fvModels;", "object fvConstraints;")
+open(c + "/system/fvConstraints", "w").write(hdr +
+    "limitT.u { type limitTemperature; phase u; cellZone all; min 331; max 3000; }\n"
+    "limitT.b { type limitTemperature; phase b; cellZone all; min 290; max 1900; }\n")
+END_OF_PY
+}
+
+# The kernel case as a 2-D engine: piston (bottom), liner (right) and head
+# (top) walls at 330 K, the mesh moved by multiValveEngine from -90 CAD.
+setUpMoving() {  # dir
+    local c=$1
+    setUpKernel "$c"
+    python3 - "$c" <<'END_OF_PY'
+import re
+import sys
+
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+s = s.replace("""    bottom { type symmetryPlane; faces ((0 1 5 4)); }
+    walls { type wall; faces ((1 2 6 5) (3 7 6 2)); }""",
+              """    piston { type wall; faces ((0 1 5 4)); }
+    liner { type wall; faces ((1 2 6 5)); }
+    head { type wall; faces ((3 7 6 2)); }""")
+open(p, "w").write(s)
+p = c + "/system/controlDict"
+s = open(p).read()
+s = re.sub(r"startTime 0; stopAt endTime; endTime [^;]*; deltaT [^;]*;",
+           "startTime -90; stopAt endTime; endTime -89.84; deltaT 0.02;", s)
+s += "userTime { type engine; omega 1500 [rpm]; }\n"
+open(p, "w").write(s)
+p = c + "/system/fvSchemes"
+s = open(p).read()
+s = s.replace("    div(phi,k) Gauss upwind;",
+              "    div(phi,k) Gauss upwind;\n    div(phi,(p|rho)) Gauss linear;\n    div(meshPhi,p) Gauss linear;")
+open(p, "w").write(s)
+for f in ["k", "epsilon", "nut", "alphat.u", "alphat.b", "b", "Xi", "T.u", "T.b", "p", "U"]:
+    p = c + "/0/" + f
+    s = open(p).read()
+    s = s.replace('"(left|bottom)" { type symmetryPlane; }', "left { type symmetryPlane; }")
+    s = s.replace("    walls { type", '    "(piston|liner|head)" { type')
+    if f in ("T.u", "T.b"):
+        s = s.replace('"(piston|liner|head)" { type zeroGradient;', '"(piston|liner|head)" { type fixedValue;')
+    if f == "U":
+        s = s.replace("type noSlip;", "type movingWallVelocity; value uniform (0 0 0);")
+    open(p, "w").write(s)
+p = c + "/constant/fvModels"
+s = open(p).read()
+s = s.replace("start 0; duration 2e-05;", "start -89.98; duration 0.06;").replace("duration 0.01;", "duration 1;")
+open(p, "w").write(s)
+p = c + "/constant/zonesGenerator"
+s = open(p).read()
+open(p, "w").write(s.replace("moveUpdate false", "moveUpdate true"))
+END_OF_PY
+    { header dictionary dynamicMeshDict
+      cat <<'END_OF_DICT'
+mover
+{
+    type multiValveEngine;
+    libs ("libfvMeshMoversMultiValveEngine.so");
+    slidingPatches (liner);
+    linerPatches (liner);
+    piston
+    {
+        patches (piston);
+        axis (0 1 0);
+        motion { type crankConnectingRodMotion; conRodLength 0.147; stroke 0.08; }
+    }
+}
+END_OF_DICT
+    } > "$c/constant/dynamicMeshDict"
+    mv "$c/0" "$c/-90"
+}
+
+makeMovingReference() {
+    setUpMoving "$WORK/refMoving"
+    (cd "$WORK/refMoving" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -n 20 "$WORK"/refMoving/log.*; echo "OpenFOAM failed (moving)"; exit 1; }
+    rm -rf "${DATA:?}/moving"; mkdir -p "$DATA/moving"
+    for f in $KNAMES rhoUf; do gzip -9 -n -c "$WORK/refMoving/$MEND/$f" > "$DATA/moving/$f.gz"; done
+}
+
+makeEgrReference() {
+    setUpEgr "$WORK/refEgr"
+    (cd "$WORK/refEgr" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -n 20 "$WORK"/refEgr/log.*; echo "OpenFOAM failed (egr)"; exit 1; }
+    rm -rf "${DATA:?}/egr"; mkdir -p "$DATA/egr"
+    for f in $ENAMES; do gzip -9 -n -c "$WORK/refEgr/$KEND/$f" > "$DATA/egr/$f.gz"; done
+}
+
+# MAKE_REFERENCE=egr rewrites only the exhaust-gas case's reference.
+if [ "${MAKE_REFERENCE:-}" = egr ]; then
+    makeEgrReference
+    echo "reference written to $DATA/egr ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+# MAKE_REFERENCE=moving rewrites only the moving-mesh case's reference.
+if [ "${MAKE_REFERENCE:-}" = moving ]; then
+    makeMovingReference
+    echo "reference written to $DATA/moving ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${DATA:?}"; mkdir -p "$DATA"
     setUp "$WORK/ref"
@@ -530,6 +737,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refStrat" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (strat)"; exit 1; }
     mkdir -p "$DATA/strat"
     for f in $SNAMES; do gzip -9 -n -c "$WORK/refStrat/$KEND/$f" > "$DATA/strat/$f.gz"; done
+    makeMovingReference
+    makeEgrReference
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -540,7 +749,8 @@ for d in ras rasGulder; do
     for f in $NAMES $RASNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
 done
 for f in $SNAMES; do [ -s "$DATA/strat/$f.gz" ] || { echo "missing reference $DATA/strat/$f.gz"; exit 1; }; done
-for d in kernel kernelRP; do
+for f in $ENAMES; do [ -s "$DATA/egr/$f.gz" ] || { echo "missing reference $DATA/egr/$f.gz"; exit 1; }; done
+for d in kernel kernelRP moving; do
     for f in $KNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
 done
 
@@ -607,6 +817,40 @@ for f in $SNAMES; do gunzip -c "$DATA/strat/$f.gz" > "$rs/$f"; done
 setUpKernel "$WORK/strat" strat
 runVela "$WORK/strat"
 if python3 "$FIELDS" "$WORK/strat/$KEND" "$rs" "$TOL" $SNAMES; then echo "PASS strat"; else echo "FAIL strat"; fail=1; fi
+
+echo "== 2-D engine on a moving mesh (multiValveEngine piston, isothermal walls)"
+rm=$WORK/refMovingData; rm -rf "$rm"; mkdir -p "$rm"
+for f in $KNAMES; do gunzip -c "$DATA/moving/$f.gz" > "$rm/$f"; done
+setUpMoving "$WORK/moving"
+runVela "$WORK/moving"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/moving/$MEND" "$rm" "$TOL" $KNAMES; then echo "PASS moving"; else echo "FAIL moving"; fail=1; fi
+# rhoUf on the piston: postSolve's correctRhoUf from thermo.rho() (the
+# pressure corrector's rhoUf has the continuity equation's density there).
+gunzip -c "$DATA/moving/rhoUf.gz" > "$rm/rhoUf"
+if python3 - "$WORK/moving/$MEND/rhoUf" "$rm/rhoUf" "$TOL" <<'PY'
+import re, sys
+def piston(p):
+    s = open(p).read()
+    s = s[s.index("boundaryField"):]
+    b = re.search(r"\n    piston\s*\{(.*?)\n    \}", s, re.S)[1]
+    v = re.search(r"value\s+nonuniform\s+List<vector>\s*\d+\s*\((.*)\)\s*;", b, re.S)[1]
+    return [float(x) for x in re.findall(r"[-+0-9.eE]+", v)]
+a, r = piston(sys.argv[1]), piston(sys.argv[2])
+m = max(map(abs, r))
+d = max(abs(x - y) for x, y in zip(a, r)) / m if len(a) == len(r) else 1
+print(f"  rhoUf on the piston: rel {d:.2e}")
+sys.exit(0 if d <= float(sys.argv[3]) else 1)
+PY
+then echo "PASS moving rhoUf"; else echo "FAIL moving rhoUf"; fail=1; fi
+
+echo "== exhaust gas (uInhomogeneousEGR, outlet with meanInletOutlet, kOmegaSST, viscous heating, limitTemperature, repeated ignition with the EGR reset)"
+re=$WORK/refEgrData; rm -rf "$re"; mkdir -p "$re"
+for f in $ENAMES; do gunzip -c "$DATA/egr/$f.gz" > "$re/$f"; done
+setUpEgr "$WORK/egr"
+runVela "$WORK/egr"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/egr/$KEND" "$re" "$TOL" $ENAMES; then echo "PASS egr"; else echo "FAIL egr"; fail=1; fi
 
 setUp "$WORK/control" control
 runVela "$WORK/control"

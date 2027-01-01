@@ -1,0 +1,1 @@
+- refineHexMesh in cases from ESI releases v2006 to v2406 maps the start time's volume fields onto the refined mesh, as OpenFOAM does. Before, these cases were refused.

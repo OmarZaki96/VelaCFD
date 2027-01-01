@@ -1,0 +1,1 @@
+- `areaWrite` writes the face areas `S` for ESI v2212 cases, as OpenFOAM v2212 does (it also writes internal area fields, and S is registered until v2306); the centres/faceAreaNormals, droplet-volume (regionSizeDistribution) and applyBoundaryLayer exactDistance rules now apply to every case from v2306 (v2306 and v2406 cases without other v2412 syntax took the older forms).

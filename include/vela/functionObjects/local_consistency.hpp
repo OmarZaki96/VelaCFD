@@ -1,12 +1,12 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// OpenFOAM v2306+ (localConsistency): after a field function the result's
+// OpenFOAM v2312+ (localConsistency, added in ESI v2312): after a field function the result's
 // cyclic and cyclicAMI patches are evaluated again from the result's cell
 // values (GeometricField::correctLocalBoundaryConditions; processor
 // patches keep the function of their patch values). v1912 and v2412-era
 // function objects that compute a field from other fields' patch values
-// call this for v2412+ cases.
+// call this for v2312+ cases.
 
 #pragma once
 
@@ -19,7 +19,7 @@ namespace vela::functionObjects {
 
 template <class T>
 void correctLocalCoupled(fv::VolField<T>& f) {
-    if (!io::v2412Dialect()) return;
+    if (!io::esiSince(2312)) return;
     bool any = false;
     for (label i = 0; i < f.nPatches(); ++i) {
         const std::string t = f.patchField(i).type();

@@ -122,7 +122,8 @@ void markTree(const io::Entry& e) {
 
 namespace {
 // The area mesh's name: v1912 "faMesh", v2412 the region "region0".
-std::string areaMeshName() { return !io::foundationDialect() && io::esiVersion() >= 2412 ? "region0" : "faMesh"; }
+// (the area mesh is named after its region from v2406)
+std::string areaMeshName() { return io::esiSince(2406) ? "region0" : "faMesh"; }
 
 }  // namespace
 
@@ -295,7 +296,8 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
         if (format == "ensight") {
             item->ensight = true;
             // v1912's ensight writer defaults to ascii, v2412's to binary.
-            const std::string def = io::v2412Dialect() ? "binary" : "ascii";
+            // (binary from v2312's ensightSurfaceWriter)
+            const std::string def = io::esiSince(2312) ? "binary" : "ascii";
             const std::string f = opts ? opts->getOrDefault<std::string>("format", def) : def;
             if (f != "ascii" && f != "binary")
                 io::refuse(app, d.path() + ": ensight format " + f + " (ascii or binary)");
@@ -542,13 +544,22 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
         if (!it.active) continue;
         std::vector<const AreaFieldValues*> selected;
         for (const AreaFieldValues& f : values) {
-            // v2412 registers no centres or faceAreaNormals area fields.
-            if (io::v2412Dialect() && (f.name == "centres" || f.name == "faceAreaNormals")) continue;
+            // No registered centres or faceAreaNormals area fields from
+            // v2306 (faMesh::thisDb, NO_REGISTER).
+            if (io::esiSince(2306) && (f.name == "centres" || f.name == "faceAreaNormals")) continue;
             if (matches(it.fields, f.name)) selected.push_back(&f);
         }
         std::stable_sort(selected.begin(), selected.end(), [](const AreaFieldValues* a, const AreaFieldValues* b) {
             return a->nComponents != b->nComponents ? a->nComponents < b->nComponents : a->name < b->name;
         });
+        // v2212 and v2306 write the internal (dimensioned) area fields after
+        // the area fields; up to v2212 the face areas S are registered.
+        AreaFieldValues faceAreas;
+        if (io::esiSince(2212) && !io::esiSince(2306) && matches(it.fields, "S")) {
+            faceAreas.name = "S";
+            faceAreas.values.assign(mesh.S.begin(), mesh.S.end());
+            selected.push_back(&faceAreas);
+        }
         if (!it.missingReported) {
             for (const std::string& s : it.fields) {
                 bool any = false;
@@ -629,10 +640,13 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
 
         // fieldsDict (v2412: the writer's state file, times first, quoted
         // types, no names)
-        if (io::v2412Dialect()) {
-            std::string s = "// State file for writer output\n\n";
+        // (the writer cache from v2012: "surface writer" in its comment
+        // until v2112, times at 16 digits from v2312, quoted types from v2406)
+        if (io::esiSince(2012)) {
+            std::string s = io::esiSince(2206) ? "// State file for writer output\n\n"
+                                               : "// State file for surface writer output\n\n";
             s += pad("times") + std::to_string(it.times.size()) + " (";
-            for (double t : it.times) s += " " + num(t, P);
+            for (double t : it.times) s += " " + num(t, io::esiSince(2312) ? 16 : P);
             s += " );\n\n";
             std::string g;
             long long ng = 0;
@@ -642,8 +656,11 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
                     ++ng;
                 }
             s += pad("geometry") + std::to_string(ng) + " (" + g + " );\n\nfields\n{\n";
+            const std::string q = io::esiSince(2406) ? "\"" : "";
             for (const auto& [name, type] : it.fieldTypes)
-                s += "    " + name + "\n    {\n        " + pad("type") + "\"" + type + "\";\n    }\n";
+                s += "    " + name + "\n    {\n        " + pad("type") + q + type + q + ";\n" +
+                     (ensightVarName(name) != name ? "        " + pad("name") + ensightVarName(name) + ";\n" : "") +
+                     "    }\n";
             s += "}\n\n// End\n";
             std::ofstream os(dir / "fieldsDict");
             os << s;

@@ -55,7 +55,7 @@ Array<int> boundaryKinds(const volScalarField& psi) {
         // their boundary copies are skipped like empty faces.
         if (pf.isEmpty() || pf.coupled()) {
             kind = kSkip;
-        } else if (pf.type() == "overset" && io::v2412Dialect()) {
+        } else if (pf.type() == "overset" && io::esiSince(2212)) {
             kind = kOverset;
         } else if (patches[i].type == "wedge") {
             kind = kWedge;
@@ -627,7 +627,9 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
                   Su,
                   rho,
                   nullptr};
-    if (rho && (rDeltaTc || ctx.view().m.V0 != ctx.view().m.V))
+    // OpenFOAM 14's corrector with a density (foundationRho) has no old
+    // level: the mesh motion does not enter it.
+    if (rho && (rDeltaTc || (ctx.view().m.V0 != ctx.view().m.V && !(c.foundation && c.foundationRho))))
         throw std::logic_error("MULES with a density: local time stepping or a moving mesh is not supported");
     Array<scalar> lambda;
     if (c.foundation)
@@ -992,6 +994,11 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
     const FvView v = ctx.view();
     const Array<int> kinds = boundaryKinds(psi);
     const scalar* Vi = Vsc(ctx);
+    // A deforming mesh scales the old value by Vsc0/Vsc (OpenFOAM's
+    // MULES::explicitSolve); a static or rigidly moving one has V0 == V.
+    static const bool staticOld = std::getenv("VELA_MULES_EXPLICIT_STATIC_OLD") != nullptr;
+    const bool moving = !staticOld && v.m.V0 != v.m.V;
+    const scalar* Vsc0 = moving && tlVsc0 ? tlVsc0 : v.m.V0;
     scalar* p = psi.internal().data();
     const scalar* p0 = psi0.data();
     const scalar* pp = phiPsi.values().data();
@@ -1009,12 +1016,13 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
             }
             s /= Vi[cell];
             const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
+            const scalar p0r = moving ? Vsc0[cell] * p0[cell] * rdt / Vi[cell] : p0[cell] * rdt;
             if (Sp || Su) {
                 const scalar su = Su ? Su[cell] : scalar(0);
                 const scalar sp = Sp ? Sp[cell] : scalar(0);
-                p[cell] = (p0[cell] * rdt + su - s) / (rdt - sp);
+                p[cell] = (p0r + su - s) / (rdt - sp);
             } else {
-                p[cell] = (p0[cell] * rdt - s) / rdt;
+                p[cell] = (p0r - s) / rdt;
             }
         });
     psi.correctBoundaryConditions();

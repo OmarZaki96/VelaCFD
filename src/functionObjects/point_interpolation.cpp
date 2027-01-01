@@ -343,6 +343,7 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
             const label* vb = mesh.face(fb);
             for (label j = 0; j < na; ++j) {
                 const label a = va[j], b = vb[(na - j) % na];
+                if (a == b) continue;  // a point both halves share (coupledPoints filters it)
                 if (seen[sz(a)]) continue;
                 seen[sz(a)] = 1;
                 pairs.emplace_back(a, b);

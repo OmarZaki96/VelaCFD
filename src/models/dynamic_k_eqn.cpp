@@ -228,7 +228,7 @@ Array<scalar> DynamicKEqn::Ce(const Resolved& r) const {
 
 void DynamicKEqn::deriveEpsilon(scalar* k, scalar* epsilon) {
     // v2412 and v2606: LESModel::epsilon() with the constant Ce.
-    if (io::v2412Dialect()) return LESEddyViscosity::deriveEpsilon(k, epsilon);
+    if (io::esiSince(2112)) return LESEddyViscosity::deriveEpsilon(k, epsilon);
     if (svc_.rho()) updateNuEff();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Array<scalar> ce = Ce(resolve(gradU, true, true));

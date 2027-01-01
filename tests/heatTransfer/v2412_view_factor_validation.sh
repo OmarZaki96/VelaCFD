@@ -27,6 +27,7 @@
 # smoothing off, and the heater's conductivity 80.8 instead of 80.
 # Determinism: a second run writes identical bytes.
 # Decomposed: the same case on 2 processors (see below).
+# viewFactorsGen in a v2212 case writes v2412's view factors (see below).
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored view
 # factors and reference.
@@ -226,6 +227,37 @@ else
         echo "  must-fail control (serial view factor columns in a decomposed run): fails as required"
     fi
 fi
+
+# Vela's viewFactorsGen in a v2212 case: OpenFOAM v2212's viewFactorsGen
+# is v2412's (no agglomeration; checked to the last digit against OpenFOAM
+# v2212 and v2306), so its files must equal the stored v2412 view factors.
+echo "== viewFactorsGen with a v2212 banner, against the stored v2412 view factors"
+g="$WORK/gen2212"
+fresh "$g"
+for f in $(grep -rl "Version: *v2412" "$g"); do sed -i -E 's/(Version: *)v2412/\1v2212/' "$f"; done
+mesh "$g" "$VELA" || { echo "meshing failed in $g"; exit 1; }
+for r in $AIR; do
+    (cd "$g" && "$VELA" viewFactorsGen -region "$r" > "log.viewFactorsGen.$r" 2>&1) ||
+        { tail -n 5 "$g/log.viewFactorsGen.$r"; echo "  viewFactorsGen failed ($r)"; fail=1; continue; }
+    for f in $VFFILES; do
+        if python3 - "$DATA/vf/$r/$f.gz" "$g/constant/$r/$f" <<'PY'
+import gzip, re, sys
+num = r'-?\d+\.?\d*(?:[eE][-+]?\d+)?'
+def body(s):
+    i = s.find('FoamFile')
+    if i >= 0:
+        s = s[s.index('}', i) + 1:]
+    return re.sub(r'/\*.*?\*/', '', re.sub(r'//[^\n]*', '', s), flags=re.S)
+a = body(gzip.open(sys.argv[1], 'rt').read())
+b = body(open(sys.argv[2]).read())
+if re.sub(num, 'N', a).split() != re.sub(num, 'N', b).split():
+    sys.exit(1)
+x, y = [float(v) for v in re.findall(num, a)], [float(v) for v in re.findall(num, b)]
+sys.exit(0 if all(abs(p - q) <= 1e-12 * max(1.0, abs(p)) for p, q in zip(x, y)) else 1)
+PY
+        then echo "  $r/$f: equal"; else echo "  $r/$f: DIFFERS"; fail=1; fi
+    done
+done
 
 if [ $fail = 0 ]; then
     echo "== v2412 viewFactor validation: PASS"

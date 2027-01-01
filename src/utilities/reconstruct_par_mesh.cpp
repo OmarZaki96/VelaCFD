@@ -1195,11 +1195,11 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
                 noZero = true;
             else if (s == "-fullMatch")
                 fullMatch = true;
-            else if (s == "-procMatch" && !io::foundationDialect() && io::esiVersion() >= 2412)
+            else if (s == "-procMatch" && io::esiSince(2106))
                 procMatch = true;
             else if (s == "-cellDist")
                 cellDist = true;
-            else if (s == "-allRegions" && !io::foundationDialect() && io::esiVersion() >= 2412)
+            else if (s == "-allRegions" && io::esiSince(2106))
                 allRegions = true;
             else if (s == "-mergeTol")
                 mergeTol = std::stod(value());
@@ -1223,7 +1223,7 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo0 = control.writeOptions();
         const double writeTol = std::pow(10.0, -static_cast<double>(wo0.precision));
-        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        const bool esi2412 = io::esiSince(2106);  // (the v2412 form arrived in v2106)
         std::vector<std::string> regions2412 = {std::string()};
         if (esi2412) {
             if (fullMatch || procMatch || cellDist)
@@ -1485,7 +1485,8 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
                 for (int p = 0; p < nProcs; ++p)
                     for (label c : cellAddr[static_cast<std::size_t>(p)]) dist[static_cast<std::size_t>(c)] = p;
                 const fs::path cdDir = root / t / regionDir;
-                writeLabels(cdDir / "cellDecomposition", "cellDecomposition", (fs::path(t) / regionDir).string(), dist,
+                writeLabels(cdDir / "cellDecomposition", "cellDecomposition",
+                            regionDir.empty() ? std::string(t) : (fs::path(t) / regionDir).string(), dist,
                             wo);
                 std::cout << "\nWrote decomposition to \"" << (cdDir / "cellDecomposition").string()
                           << "\" for use in manual decomposition.\n";

@@ -1,0 +1,2 @@
+- cyclicPeriodicAMI in cases of ESI releases v2006 to v2212: the weights keep the covered fraction (v2006) and vectors cross a rotational pair in cylindrical coordinates (v2112), as in those releases. XiDyMFoam's annularCombustorTurbine was up to 1% off in U after three steps.
+- cyclicPeriodicAMI in cases of v2006 and later: each periodic image is matched with OpenFOAM's own face walk (7e-7 in U after one step of annularCombustorTurbine). Cases of v2006 to v2106 also get those releases' walk of plain cyclicAMI pairs, and cyclicACMI's area scaling.

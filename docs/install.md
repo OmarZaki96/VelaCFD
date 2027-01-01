@@ -236,6 +236,49 @@ uninterrupted one)
 - A cloud in a decomposed run whose cyclicAMI patches are split between
   processors silently loses the parcels that reach the AMI. Keep the AMI
   patches on one processor.
+- v2306 and v2312 rhoSimpleFoam, rhoPimpleFoam, sonicFoam and reactingFoam
+  cases with MRF zones add an energy term OpenFOAM only has from v2406
+  (temperatures can be far off). fireFoam and the parcel solvers with MRF ask
+  for a `div(phiMRF,p)` scheme they don't use.
+- extrudeMesh: on v1912 to v2606 cases, a wedge extrusion of a patch that does
+  not lie on a plane through the origin gives a wrongly placed mesh.
+- createBaffles: on v1912 to v2606 cases with `internalFacesOnly false`, the
+  boundary faces of a turned-round faceZone go to the master patch instead of
+  the slave patch.
+- Premixed flames: XiFoam (v1912 to v2606) applies an fvOptions energy source
+  with the wrong sign; in XiFoam and OpenFOAM 13 XiFluid, limitTemperature and
+  fixedTemperatureConstraint have no effect. OpenFOAM 13 XiFluid ignores a
+  heatSource model, leaves a user source of b out of the fuel equation with
+  an inhomogeneous or EGR mixture, and with backward time stepping gets the
+  first steps, late ignition and restarts wrong (Xi and Tu 1-7% off).
+  OpenFOAM 14 XiFluid ignores limitTemperature with a phase entry and sources
+  of h.u or h.b, and applies a source of b only in part.
+- OpenFOAM 13 multiphaseEuler (since 0.10.0) and v1912/v2412
+  multiphaseInterFoam on a deforming moving mesh (a motion solver that changes
+  cell volumes, such as displacementLaplacian) give wrong phase fractions and
+  velocities. Rigidly moving meshes and non-conformal mixers are not affected.
+- rhoReactingBuoyantFoam cases with MRF from v2406 on leave out the MRF
+  pressure-work energy term, so results are slightly off.
+- ESI v2006 to v2306 cases with moving walls (`movingWallVelocity`) and
+  Crank-Nicolson can differ from OpenFOAM by up to 5e-3 (v2212
+  floatingObject).
+- snappyHexMesh (v2412/v2606): with layers on a surface that is also an
+  internal faceZone, the post-layer mesh check can flag different faces than
+  OpenFOAM near the `minVol` limit, so a different set of layers can be
+  removed.
+- decomposePar and `snappyHexMesh -parallel` (OpenFOAM 13/14 cases): a plain
+  `coeffs` dictionary is used where OpenFOAM requires `<method>Coeffs` and
+  stops.
+- interFoam-family cases from OpenFOAM v1912 or an ESI release ignore a `rho`
+  file in the start time, which OpenFOAM reads, so a restart whose `rho`
+  doesn't match the mixture gives different results.
+- OpenFOAM 13 and 14 multiphaseEuler cases with `pRefCell` or `pRefPoint`
+  (closed domains) give wrong pressure and velocity on more than one
+  processor (since 0.10.0). Serial runs are correct.
+- snappyHexMesh: `refinementSurfaces` region entries without `gapLevel` lose
+  the surface's gap refinement (v2212 and later cases), and `-parallel`
+  meshes with `useTopologicalSnapDetection false` or a limited
+  `nMedialAxisIter` can differ from OpenFOAM's.
 - On OpenFOAM 13 and 14 cases, snappyHexMesh, collapseEdges and
   `checkMesh -meshQuality` use `minVol` as given, while OpenFOAM scales it by
   the cube of the mesh's smallest bounding-box span, so snapping and layer

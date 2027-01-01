@@ -63,9 +63,16 @@ std::string header(const std::string& cls, const std::string& note, const std::s
         "\\*---------------------------------------------------------------------------*/\n"
         "FoamFile\n{\n    version     2.0;\n";
     h += binary ? "    format      binary;\n" : "    format      ascii;\n";
-    h += "    class       " + cls + ";\n";
-    if (binary) h += "    arch        \"LSB;label=32;scalar=64\";\n";
-    if (!note.empty()) h += "    note        \"" + note + "\";\n";
+    const std::string arch = "    arch        \"LSB;label=32;scalar=64\";\n";
+    const std::string noteLine = note.empty() ? std::string() : "    note        \"" + note + "\";\n";
+    if (io::esiSince(2106)) {
+        // (From v2106: arch whatever the format, then note, then class.)
+        h += arch + noteLine + "    class       " + cls + ";\n";
+    } else {
+        h += "    class       " + cls + ";\n";
+        if (binary) h += arch;
+        h += noteLine;
+    }
     if (!location.empty()) h += "    location    \"" + location + "\";\n";
     h += "    object      " + object + ";\n}\n";
     h += "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n";
@@ -559,6 +566,13 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
                         } else {
                             const std::size_t n = offsets.empty() ? 0 : offsets.size() - 1;
                             auto face = [&](std::size_t f) {
+                                if (offsets[f + 1] - offsets[f] > 10) {
+                                    // (past the short length: one point per line)
+                                    std::string s = "\n" + std::to_string(offsets[f + 1] - offsets[f]) + "\n(\n";
+                                    for (std::int64_t k = offsets[f]; k < offsets[f + 1]; ++k)
+                                        s += std::to_string(verts[static_cast<std::size_t>(k)]) + "\n";
+                                    return s + ")\n";
+                                }
                                 std::string s = std::to_string(offsets[f + 1] - offsets[f]) + "(";
                                 for (std::int64_t k = offsets[f]; k < offsets[f + 1]; ++k)
                                     s += (k > offsets[f] ? " " : "") +

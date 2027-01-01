@@ -5,6 +5,8 @@
 # compare_release_tree.py <vela-dir> <ref-dir> [rtol]: both trees must hold the
 # same files (log files aside), each with the same words and numbers within
 # rtol of the file's largest number. FoamFile headers and comments are skipped.
+# Files whose path matches the regex in $SHAPE_ONLY are compared by words
+# and length only (values that a release's own build gets wrong).
 # Exit status 1 on any difference.
 import os, re, sys
 A, B = sys.argv[1], sys.argv[2]; tol = float(sys.argv[3]) if len(sys.argv) > 3 else 1e-12
@@ -40,6 +42,7 @@ for f in sorted(fa & fb):
         else:
             worst = max(worst, abs(a - b))
     if word: print('WORD', f, word); probs += 1
+    elif os.environ.get('SHAPE_ONLY') and re.search(os.environ['SHAPE_ONLY'], f): pass
     elif worst > tol * max(scale, 1e-300): print('VALUES', f, '%.2e of %.2e' % (worst, scale)); probs += 1
 print('%d files, %d problems' % (len(fb), probs))
 sys.exit(1 if probs else 0)

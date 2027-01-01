@@ -762,23 +762,120 @@ void Sets::buildSets() {
                 set.cumulative = true;
             }
             std::vector<label> cells;
+            std::vector<std::pair<std::size_t, label>> leaving;  // v2412: also kept behind a processor face
             if (set.type == "uniform") {
                 // A point on a face takes the cell the line enters there (as
                 // OpenFOAM v1912's line sets): locate it a little further on.
+                // Only a point that lies on the face (within the location
+                // tolerance) does: a point 5e-11 m inside a cell next to a
+                // face stays in that cell, as OpenFOAM's tracking keeps it
+                // (damBreak), although the step crosses the face.
                 const scalar eps = std::max(scalar(1e-9), 100 * std::numeric_limits<scalar>::epsilon());
                 const Vec3 nudge = eps * (d.get<Vec3>("end") - set.start);
-                std::vector<Vec3> ahead(pts);
+                std::vector<Vec3> ahead(pts), behind(pts);
                 for (Vec3& x : ahead) x = x + nudge;
+                for (Vec3& x : behind) x = x - nudge;
                 cells = findCells(host, ahead);
                 const std::vector<label> at = findCells(host, pts);
+                const std::vector<label> before = findCells(host, behind);
                 for (std::size_t k = 0; k < pts.size(); ++k) {
-                    if (cells[k] == -2) cells[k] = at[k];
+                    if (cells[k] == -2) {
+                        cells[k] = at[k];
+                        continue;
+                    }
+                    const label a = cells[k], b = before[k];
+                    if (a < 0 || b < 0 || a == b) continue;
+                    // The face between the cell behind and the cell ahead.
+                    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                        const label n = mesh.neighbour[static_cast<std::size_t>(f)];
+                        if (!((o == a && n == b) || (o == b && n == a))) continue;
+                        const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+                        const scalar dist = dot(pts[k] - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
+                        if (std::abs(dist) > scalar(1e-12) * mag(Sf)) cells[k] = dist > 0 ? n : o;
+                        break;
+                    }
+                }
+                // The same across a processor face: the cell behind is on
+                // this processor and the cell ahead on another. A point
+                // strictly inside the cell behind belongs here; a point on
+                // the face takes the cell ahead, and v2412 (whose tracks
+                // leave one processor and enter the next) also keeps it on
+                // the processor behind (pisoCavity on 2 processors).
+                if (parallel::nRanks() > 1) {
+                    std::vector<int> mine(pts.size(), 0);
+                    for (std::size_t k = 0; k < pts.size(); ++k) {
+                        const label b = before[k];
+                        if (cells[k] >= 0 || b < 0) continue;
+                        for (const Patch& pp : mesh.patches) {
+                            if (pp.type != "processor") continue;
+                            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                                if (mesh.owner[static_cast<std::size_t>(f)] != b) continue;
+                                const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+                                const Vec3 Cf = geo.faceCentres[static_cast<std::size_t>(f)];
+                                if (!(dot(behind[k] - Cf, Sf) < 0 && dot(ahead[k] - Cf, Sf) > 0)) continue;
+                                const scalar dist = dot(pts[k] - Cf, Sf);
+                                const scalar tol = scalar(1e-12) * mag(Sf);
+                                if (dist < -tol) {
+                                    mine[k] = 2;
+                                } else if (dist <= tol) {
+                                    mine[k] = 1;
+                                }
+                            }
+                        }
+                    }
+                    for (std::size_t k = 0; k < pts.size(); ++k) {
+                        const scalar g = parallel::max(static_cast<scalar>(mine[k]));
+                        if (g == 2) {
+                            cells[k] = mine[k] == 2 ? before[k] : (cells[k] >= 0 ? label(-1) : cells[k]);
+                        } else if (mine[k] == 1 && io::v2412Dialect() && !io::foundationDialect()) {
+                            leaving.push_back({k, before[k]});
+                        }
+                    }
+                }
+                if (!io::v2412Dialect() && !io::foundationDialect() && pts.size() > 1) {
+                    // OpenFOAM v1912 samples only the first piece of the line
+                    // inside the mesh: after the line leaves it, uniformSet
+                    // restarts tracking from the first boundary hit again (it
+                    // never updates bPoint), so the samples where the line
+                    // comes back in are lost. v2412 fixed this. TJunction:
+                    // a line from the inlet leg into the upper leg.
+                    const Vec3 dir = d.get<Vec3>("end") - set.start;
+                    const double small = 1e-3 / static_cast<double>(pts.size() - 1);
+                    std::vector<double> hits;
+                    for (const Patch& pp : mesh.patches) {
+                        if (pp.type == "processor" || pp.type == "processorCyclic" ||
+                            pp.type.rfind("cyclic", 0) == 0)
+                            continue;
+                        for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                            double t = 0;
+                            if (intersectFace(mesh, geo, f, set.start, dir, t) && t <= 1 + small) hits.push_back(t);
+                        }
+                    }
+                    const bool startInside = findCells(host, std::vector<Vec3>{set.start})[0] != -2;
+                    double tIn = 0;
+                    if (!startInside) {
+                        double m = 1e300;
+                        for (double t : hits) m = std::min(m, t);
+                        tIn = static_cast<double>(parallel::min(static_cast<scalar>(m)));
+                    }
+                    double m = 1e300;
+                    for (double t : hits)
+                        if (t > tIn + small) m = std::min(m, t);
+                    const double tOut = static_cast<double>(parallel::min(static_cast<scalar>(m)));
+                    for (std::size_t k = 0; k < pts.size(); ++k) {
+                        const double t = static_cast<double>(k) / static_cast<double>(pts.size() - 1);
+                        if (t > tOut + small) cells[k] = -1;
+                    }
                 }
             } else {
                 cells = findCells(host, pts);
             }
             for (std::size_t k = 0; k < pts.size(); ++k) {
                 if (cells[k] >= 0) samples.push_back({static_cast<double>(k), pts[k], cells[k], 1});
+            }
+            for (const auto& [k, c] : leaving) {
+                samples.push_back({static_cast<double>(k), pts[k], c, 2});  // written before the entered side, as OpenFOAM v2412 (its distance is a little shorter)
             }
         } else if (set.type == "face" || set.type == "midPoint" || set.type == "midPointAndFace") {
             set.start = d.get<Vec3>("start");
@@ -1645,9 +1742,10 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         markAll(*fo, markAll);
     }
     // Face values are the patch values; point values (interpolate true) are
-    // cellPoint's (v2412+: interpolationScheme cellPoint by default).
-    const std::string scheme = dict.getOrDefault<std::string>(
-        "interpolationScheme", io::esiVersion() >= 2412 && !io::foundationDialect() ? "cellPoint" : "cell");
+    // cellPoint's (ESI, v1912 too: interpolationScheme cellPoint by default;
+    // OpenFOAM 13 requires the entry).
+    const std::string scheme =
+        dict.getOrDefault<std::string>("interpolationScheme", !io::foundationDialect() ? "cellPoint" : "cell");
     // Surfaces are cut at construction and again at writes after the mesh
     // moved, so sampling at execute times changes nothing; fields made by other function objects are never
     // removed (they are recomputed when those run).
@@ -2037,9 +2135,9 @@ void Surfaces::build() {
                 continue;
             }
             const io::Dictionary& pn = typed || d.findDict("pointAndNormalDict") ? d.subDict("pointAndNormalDict") : d;
-            Vec3 normal = pn.get<Vec3>("normal");
+            Vec3 normal = planeNormal(pn);
             normal = normal / mag(normal);
-            Vec3 point = pn.get<Vec3>("point");
+            Vec3 point = planePoint(pn);
             if (io::esiSince(2206)) {  // (sampledCuttingPlane::definePlane, since v2206)
                 // v2412 sampledCuttingPlane::definePlane: the plane is given
                 // in a cartesian `coordinateSystem` (or `transform`).
@@ -3447,6 +3545,55 @@ std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& poin
 // within its band; every group keeps its lowest original point and the
 // points stay in their original order. Returns old to new (empty when
 // nothing merges).
+// OpenFOAM 13/14 PatchTools::gatherAndMerge: mergePoints over ALL the
+// gathered points (origin zero, stable sort by magSqr, the new points
+// numbered in that order). Returns old -> new, or nothing when no point
+// merged (OpenFOAM then keeps the gathered points as they are).
+std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& points) {
+    const std::size_t n = points.size();
+    if (n == 0) return {};
+    std::vector<double> d2(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const double x = static_cast<double>(points[i].x), y = static_cast<double>(points[i].y),
+                     z = static_cast<double>(points[i].z);
+        d2[i] = x * x + y * y + z * z;
+    }
+    std::vector<std::size_t> order(n);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return d2[a] < d2[b]; });
+    std::vector<double> tol(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const Vec3& q = points[order[k]];
+        tol[k] = 2 * mergeDim *
+                 (std::abs(static_cast<double>(q.x)) + std::abs(static_cast<double>(q.y)) +
+                  std::abs(static_cast<double>(q.z)));
+    }
+    const double tolSqr = mergeDim * mergeDim;
+    std::vector<label> map(n, -1);
+    label nNew = 0;
+    map[order[0]] = nNew++;
+    for (std::size_t k = 1; k < n; ++k) {
+        const std::size_t i = order[k];
+        label eq = -1;
+        for (std::size_t j = k; j-- > 0 && std::abs(d2[order[j]] - d2[i]) <= tol[k];) {
+            const Vec3 &a = points[i], &b = points[order[j]];
+            const double dx = static_cast<double>(a.x) - static_cast<double>(b.x),
+                         dy = static_cast<double>(a.y) - static_cast<double>(b.y),
+                         dz = static_cast<double>(a.z) - static_cast<double>(b.z);
+            if (dx * dx + dy * dy + dz * dz <= tolSqr) {
+                eq = static_cast<label>(order[j]);
+                break;
+            }
+        }
+        map[i] = eq != -1 ? map[static_cast<std::size_t>(eq)] : nNew++;
+    }
+    if (static_cast<std::size_t>(nNew) == n) return {};
+    std::vector<Vec3> merged(static_cast<std::size_t>(nNew));
+    for (std::size_t i = 0; i < n; ++i) merged[static_cast<std::size_t>(map[i])] = points[i];
+    points = std::move(merged);
+    return map;
+}
+
 std::vector<label> mergeSurfacePoints2412(double mergeDim, std::vector<Vec3>& points, std::vector<label>& conn,
                                           const std::vector<label>& selection) {
     const std::size_t n = points.size(), ns = selection.size();
@@ -3718,7 +3865,14 @@ void writeEnsightGeometry(const fs::path& file, const std::string& partName, boo
     ensight::File os(file, binary);
     if (binary) os.str("C Binary");
     os.str("Ensight Geometry File");
-    os.str("Written by VelaCFD");
+    if (io::foundationDialect()) {
+        os.str("=====================");  // (Foundation ensightGeoFile)
+    } else {
+        // (ESI ensightGeoFile: the release's API number)
+        int r = io::esiVersion();
+        if (r < 1912) r = io::v2412Dialect() ? 2412 : 1912;
+        os.str("Written by OpenFOAM " + std::to_string(r));
+    }
     os.str("node id assign");
     os.str("element id assign");
     os.str("part");
@@ -3898,18 +4052,25 @@ void writeEnsightSurface(const fs::path& foDir, const std::string& surface, cons
                 ++nMeshes;
                 geomIds.push_back(k);
             }
+        // ESI's writer cache (from v2012): times before geometry, a name
+        // only when it differs; "surface writer" in the comment until
+        // v2112, times at 16 digits from v2312, quoted types from v2406.
+        // A Foundation or v1912 caller passing v2412 (Curle) gets the newest form.
+        const bool esiNewest = !io::esiSince(2012);
         if (v2412) {
-            // v2412 ensightOutput::writerCaching: times (16 digits) before
-            // geometry, quoted types, a name only when it differs.
             std::ofstream fd(base / "fieldsDict");
-            fd << "// State file for writer output\n\ntimes           " << series.times.size() << " (";
-            for (double t : series.times) fd << ' ' << fmtG(t, 16);
+            fd << ((esiNewest || io::esiSince(2206)) ? "// State file for writer output\n\ntimes           "
+                                                     : "// State file for surface writer output\n\ntimes           ")
+               << series.times.size() << " (";
+            const int tp = (esiNewest || io::esiSince(2312)) ? 16 : P;
+            for (double t : series.times) fd << ' ' << fmtG(t, tp);
             fd << " );\n\ngeometry        " << geomIds.size() << " (";
             for (std::size_t g : geomIds) fd << ' ' << g;
             fd << " );\n\nfields\n{\n";
             for (const auto& [name, nc] : series.fields) {
-                fd << "    " << name << "\n    {\n        type            \"" << (nc == 1 ? "scalar" : "vector")
-                   << "\";\n";
+                const char* q = (esiNewest || io::esiSince(2406)) ? "\"" : "";
+                fd << "    " << name << "\n    {\n        type            " << q << (nc == 1 ? "scalar" : "vector")
+                   << q << ";\n";
                 if (ensightVarName(name) != name) fd << "        name            " << ensightVarName(name) << ";\n";
                 fd << "    }\n";
             }
@@ -4148,9 +4309,10 @@ void Surfaces::writeBoundaryData(const std::string& surface, const std::string& 
         out += ")\n";
         return out;
     };
-    // v2412 writes each file with a FoamFile header ("face data", the
-    // absolute output directory as location) and the closing comment line.
-    const bool v2412 = io::v2412Dialect();
+    // ESI (from v2006) writes each file with a FoamFile header ("face data",
+    // the absolute output directory as location) and the closing comment
+    // line; v1912 writes the data only.
+    const bool v2412 = io::esiSince(2006);
     const auto head = [&](const fs::path& dir, const std::string& object, std::size_t ncomp) {
         if (!v2412) return std::string();
         const std::string cls = ncomp == 1   ? "scalarField"
@@ -4208,7 +4370,7 @@ void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTen
         const fs::path path = dir / (field + "_" + s.name + ".raw");
         std::ofstream os(path);
         const std::size_t m = faces.size();
-        const bool v24 = io::v2412Dialect();
+        const bool v24 = io::esiSince(2106);  // (the raw header from v2106)
         os << "# " << field << "  FACE_DATA " << m << (v24 ? "\n# x y z  " : "\n# x  y  z  ");
         const char* comp[6] = {"xx", "xy", "xz", "yy", "yz", "zz"};
         for (int c = 0; c < 6; ++c) os << field << "_" << comp[c] << (c < 5 ? (v24 ? " " : "  ") : "\n");
@@ -4287,7 +4449,10 @@ void Surfaces::write() {
     std::vector<std::vector<label>> merge24(surfaces_.size());
     std::vector<std::vector<Vec3>> merge24Points(surfaces_.size());
     const bool esiMerge = parallel::nRanks() > 1 && io::esiVersion() >= 2412 && !io::foundationDialect();
-    if (esiMerge) {
+    // OpenFOAM 13/14 merge every gathered point of a decomposed run's
+    // surface (mergeTol 1e-10 of the mesh bounds); raw files list the points.
+    const bool foundationMerge = parallel::nRanks() > 1 && io::foundationDialect();
+    if (esiMerge || foundationMerge) {
         // sampledSurfaces: mergeDim = 1e-10 of the mesh bounds' diagonal.
         double span2 = 0;
         {
@@ -4322,7 +4487,11 @@ void Surfaces::write() {
             for (std::size_t k = 0; k + 2 < xyz.size(); k += 3)
                 pts.push_back(Vec3(static_cast<scalar>(xyz[k]), static_cast<scalar>(xyz[k + 1]),
                                    static_cast<scalar>(xyz[k + 2])));
-            merge24[i] = mergeSurfacePoints2412(1e-10 * std::sqrt(span2), pts, conn, sel);
+            if (foundationMerge) {
+                if (s.fmt.kind == Format::Raw && s.interpolate) merge24[i] = mergeSurfacePoints13(1e-10 * std::sqrt(span2), pts);
+            } else {
+                merge24[i] = mergeSurfacePoints2412(1e-10 * std::sqrt(span2), pts, conn, sel);
+            }
             merge24Points[i] = std::move(pts);
         }
     }
@@ -4638,8 +4807,8 @@ void Surfaces::write() {
             std::ofstream os(path);
             const std::size_t m = rows.size() / width;
             os << "# " << field << (s.interpolate ? "  POINT_DATA " : "  FACE_DATA ") << m << "\n";
-            if (io::v2412Dialect()) {
-                // (v2412: "# x y z", two spaces, the names one space apart)
+            if (io::esiSince(2106)) {
+                // (from v2106: "# x y z", two spaces, the names one space apart)
                 os << "# x y z  ";
                 if (nc == 1) {
                     os << field << "\n";
@@ -4827,7 +4996,7 @@ void Surfaces::write() {
                 const fs::path foDir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
                 writeEnsightSurface(foDir, s.name, host_.timeName(), host_.time(), P, s.fmt.ensightBinary,
                                     s.fmt.ensightCollate, s.interpolate, meshChanged, series, points, conn, offsets,
-                                    arrays, io::v2412Dialect());
+                                    arrays, io::esiSince(2012) || io::v2412Dialect());
                 if (log_) host_.log() << "    writing " << (foDir / s.name).string() << "\n";
                 continue;
             }

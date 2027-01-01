@@ -467,7 +467,10 @@ The periodic channel is compared with OpenFOAM's serial run once a cyclic
 is split between processors:
 OpenFOAM's decomposed channel differs from its serial run by up to 3e-3 in
 U from the first time step (cut in y, without processorCyclic patches, it
-matches to 1e-11). Its SST duct (1e-4 in k from the serial run) is matched
+matches to 1e-11). The cause is in the start files: OpenFOAM's `decomposePar`
+writes the cells' own values, not the neighbour's, on the processorCyclic
+patches of 0/U, and its solver starts from them. A restart from its later
+times matches to round-off (v1912 and v2412). Its SST duct (1e-4 in k from the serial run) is matched
 as described above.
 
 Limited convection schemes (`limitedLinear`, `vanLeer`, ...) on a uniform

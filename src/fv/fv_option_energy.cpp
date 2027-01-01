@@ -129,7 +129,8 @@ public:
         if (sel_.mode != "all") return;
         for (label i = 0; i < he.nPatches(); ++i) {
             const PatchField<scalar>& pf = he.patchField(i);
-            if (pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+            // (OpenFOAM leaves the patches that fix their value as they are)
+            if (pf.isEmpty() || pf.coupled() || pf.size() == 0 || pf.fixesValue()) continue;
             limitFacesKernel(he.boundary().data(), p.boundary().data(), pf.boundaryStart(), pf.size(), tp, Tmin_,
                              Tmax_);
         }

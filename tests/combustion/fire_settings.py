@@ -53,7 +53,8 @@ def runRanks(vela, case, ranks):
         for i, cmd in enumerate(commands):
             if i == 2:
                 open(control, "w").write(re.sub(r"\bstartFrom\s+[^;]+;", "startFrom latestTime;", text))
-                asOpenFOAM(case, float(half), ranks)
+                if os.path.exists(f"{case}/0/G"):
+                    asOpenFOAM(case, float(half), ranks)
             rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
             if rc:
                 break

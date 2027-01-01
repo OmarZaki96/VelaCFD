@@ -78,6 +78,13 @@ public:
     virtual void correctMixture();
     void correctInterface();
     virtual void updateRho();
+    // ESI and v1912 interFoam-family solvers create rho READ_IF_PRESENT and
+    // store its old time at once, so a restart's first step takes the old
+    // density from a written rho file. False where OpenFOAM's solver never
+    // reads it (twoLiquidMixingFoam, OpenFOAM 13/14 modules).
+    virtual bool readsWrittenRho() const;
+    // Replace rho's cell values with the start time's rho file (if any).
+    void readWrittenRho();
     // The MULES corrector's under-relaxation alpha1 = 0.5 alpha1 + 0.5
     // alpha10 of the internal values; overset v2412 interpolates each
     // operation's result at the acceptors.
@@ -132,7 +139,7 @@ public:
     // at the interpolated cells); none elsewhere.
     bool acceptorPasses() const { return v24_ && overset_ && !overset_->solving(); }
     void acceptorPass(scalar* x) const {
-        if (acceptorPasses()) overset_->interpolate(x);
+        if (acceptorPasses()) overset_->interpolateResult(x);
     }
     // Overset members (inter_overset.cpp). setupOverset: the stencil
     // interpolation and the masks (all 1 until the first update).

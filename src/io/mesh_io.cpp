@@ -95,8 +95,29 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
             z.labels = toLabels(raw, lx);
         }
         if (d.found("flipMap") && !emptyList(d, "flipMap")) {
-            std::vector<std::int64_t> flips = d.get<std::vector<std::int64_t>>("flipMap");
-            z.flipMap.assign(flips.begin(), flips.end());
+            // OpenFOAM 14 writes a List<bool> as words (false/true);
+            // earlier versions as 0/1.
+            const TokenList& ft = d.lookupStream("flipMap");
+            const bool words = std::any_of(ft.begin(), ft.end(), [](const Token& t) { return t.isWord(); });
+            if (words) {
+                for (const Token& t : ft) {
+                    if (t.isWord()) {
+                        if (t.text.compare(0, 5, "List<") == 0) continue;
+                        bool b = false;
+                        if (!parseSwitch(t.text, b))
+                            throw std::runtime_error("faceZones: " + name + "/flipMap: expected a bool, found '" +
+                                                     t.text + "'");
+                        z.flipMap.push_back(b);
+                    } else if (t.isLabel() && z.flipMap.empty() && !ft.empty() && &t == &ft[0]) {
+                        continue;  // the list size
+                    } else if (t.isLabel()) {
+                        z.flipMap.push_back(t.labelValue != 0);
+                    }
+                }
+            } else {
+                std::vector<std::int64_t> flips = d.get<std::vector<std::int64_t>>("flipMap");
+                z.flipMap.assign(flips.begin(), flips.end());
+            }
         }
         // OpenFOAM 13 writes no `type`, and no flipMap for a face zone
         // without orientation.
@@ -150,6 +171,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("referPatch", c.referPatch);
     if (label np = -1; d.readIfPresent("neighbProcNo", np)) c.neighbProcNo = static_cast<int>(np);
     d.readIfPresent("matchTolerance", c.matchTolerance);
+    d.readIfPresent("AMIMethod", c.amiMethod);
     label v = 0;
     if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
     if (d.readIfPresent("nSectors", v)) c.nSectors = static_cast<int>(v);
@@ -1070,6 +1092,19 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         for (label f = 0; f < mesh.nFaces(); ++f) {
             const label n = mesh.faceSize(f);
             const label* v = mesh.face(f);
+            if (n > 10) {
+                // (a face of more than 10 points: one point per line, as
+                // OpenFOAM's list writing does past its short length)
+                s += '\n';
+                s += std::to_string(n);
+                s += "\n(\n";
+                for (label k = 0; k < n; ++k) {
+                    s += std::to_string(v[k]);
+                    s += '\n';
+                }
+                s += oneLine ? ")" : ")\n\n";
+                continue;
+            }
             s += std::to_string(n);
             s += '(';
             for (label k = 0; k < n; ++k) {

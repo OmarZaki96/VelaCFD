@@ -1,0 +1,1 @@
+- Ensight surfaces: the `fieldsDict` state file follows each ESI release (the writer-cache form from v2012, its "surface writer" comment until v2112, 16-digit times from v2312, quoted types from v2406), and the geometry file names the OpenFOAM release (Foundation: its `=====` line) instead of "Written by VelaCFD".

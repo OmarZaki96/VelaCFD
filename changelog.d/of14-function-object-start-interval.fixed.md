@@ -1,0 +1,1 @@
+- OpenFOAM 14 cases restarted from a time whose step index is not a multiple of a function object's `timeStep` interval: the function object no longer executes and writes at the start time, as OpenFOAM 14 does. Vela wrote an extra row there, and forces went into a different time folder. OpenFOAM 13, which still acts at the start time, is unchanged.

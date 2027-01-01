@@ -93,7 +93,7 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bo
     // OpenFOAM v2412 overset: inv(...) and the & product are field results
     // too, interpolated at the acceptors (the caller's
     // correctBoundaryConditions pass on the result is left to it).
-    if (overset && io::v2412Dialect()) {
+    if (overset && io::esiSince(2312)) {
         Array<Tensor> inv(v.m.nCells);
         Tensor* ip = inv.data();
         parallel_for(

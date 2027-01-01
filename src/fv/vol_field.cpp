@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -213,16 +215,28 @@ void VolField<T>::holdProcessorGhostsAsComputed() {
 template <class T>
 void VolField<T>::holdProcessorGhosts(bool fill) {
     const label np = ctx_->nProcessorGhosts();
-    if (np == 0) return;
     const label first = ctx_->nCells() + ctx_->processorGhostStart();
     std::vector<label> h(static_cast<std::size_t>(np));
     for (label i = 0; i < np; ++i) h[static_cast<std::size_t>(i)] = first + i;
-    Array<label> slots(np);
+    // OpenFOAM 13/14 non-conformal couples across processors
+    // (nonConformalProcessorCyclic) are processor patches too: their values
+    // also stay as last evaluated.
+    const FvMesh& fm = ctx_->mesh();
+    const Couplings& cp = fm.couplings();
+    // (VELA_NCC_PROCESSOR_FORMS=0: not, validation only.)
+    const char* nccForms = std::getenv("VELA_NCC_PROCESSOR_FORMS");
+    if (!cp.stitchedPatchSize.empty() && !(nccForms && std::string(nccForms) == "0"))
+        for (std::size_t p = 0; p < fm.patches().size(); ++p) {
+            if (fm.patches()[p].type != "nonConformalProcessorCyclic" || cp.patchGhostStart[p] < 0) continue;
+            for (label i = 0; i < cp.stitchedPatchSize[p]; ++i) h.push_back(ctx_->nCells() + cp.patchGhostStart[p] + i);
+        }
+    if (h.empty()) return;
+    Array<label> slots(static_cast<label>(h.size()));
     slots.assign(h);
     // The ghosts as they stand, ghosts already held included (a second
     // hold before the next evaluation keeps the first one's values).
     if (fill) fillGhosts();
-    Array<T> vals(np);
+    Array<T> vals(slots.size());
     gatherSlots(internal_.data(), slots, vals);
     frozenSlots_ = std::move(slots);
     frozenNumbering_ = ctx_->ghostNumbering();

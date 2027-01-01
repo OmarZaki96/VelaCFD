@@ -4,13 +4,30 @@
 
 // Helpers shared by the RAS model sources (internal to the models library).
 
+#include <cstdlib>
 #include <string>
 
 #include "vela/core/tensor.hpp"
+#include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::models::detail {
+
+// ESI v2306 and later push the dissipation field's cells to its coupled
+// neighbours right after the wall update (boundaryFieldRef()
+// .evaluateCoupled<coupledFvPatch>() in every RAS model's correct()), so
+// processor values the last topology change left as mapped (stale) are
+// the cells across from here on. (Earlier releases and OpenFOAM 13/14 keep
+// them until the equation is solved.)
+inline void evaluateCoupledAfterWallUpdate(const fv::volScalarField& f) {
+    // VELA_RAS_MAPPED_PROCESSOR=1 keeps them (validation only).
+    if (!io::esiSince(2306) || std::getenv("VELA_RAS_MAPPED_PROCESSOR")) return;
+    const fv::FvContext& ctx = f.context();
+    if (!ctx.ghostsPinned(f.internal().data())) return;
+    ctx.unpinGhosts(f.internal().data());
+    f.updateGhosts();
+}
 
 VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
 VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }

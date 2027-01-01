@@ -1,0 +1,1 @@
+- Multi-region cases (chtMultiRegionFoam and chtMultiRegionSimpleFoam forms of v1912, v2412 and v2606) now write each fluid region's `rho`, as OpenFOAM does. Results were not affected; only the written field was missing.

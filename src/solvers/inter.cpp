@@ -202,10 +202,10 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         // phi and never reads turbulenceProperties' `density` (interFoam's
         // incompressibleInterPhaseTransportModel does): its tutorials carry
         // `density variable` with no effect.
-        if (io::v2412Dialect()) (void)turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
+        if (io::esiSince(2212)) (void)turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
         createTurbulence(nullptr, false);
         // realizableKE is validated in v2412 (rigidBodyHull).
-        if (!(io::v2412Dialect() && turbulence_->type() == "realizableKE"))
+        if (!(io::esiSince(2212) && turbulence_->type() == "realizableKE"))
             detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
         if (turbulence_->type() != "Stokes") {
             // The stencil exists before turbulence->validate() (which
@@ -669,6 +669,15 @@ void InterSolver::plicCorrect(const fv::volScalarField& alpha, const fv::surface
     faceAlpha.values().assign(x);
 }
 
+bool InterSolver::readsWrittenRho() const { return !io::foundationLibraries(); }
+
+void InterSolver::readWrittenRho() {
+    if (!rho_ || !readsWrittenRho() || !case_.hasField("rho", startTimeName_)) return;
+    const auto r = makeVolField<scalar>(*ctx_, case_.readField("rho", startTimeName_));
+    rho_->setInternal(r.internalToHost());
+    if (ctx_->nGhosts() > 0) rho_->updateGhosts();
+}
+
 void InterSolver::initFields() {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -707,6 +716,7 @@ void InterSolver::initFields() {
     // contact-angle walls it sees the corrected alpha1 (and alpha2 from
     // before the correction).
     updateRho();
+    readWrittenRho();
     rho0_ = rho_->internal().clone();
 
     // rhoPhi = interpolate(rho) phi.
@@ -757,6 +767,11 @@ void InterSolver::initFields() {
         const scalar* ph = phi_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ph[f] * a[f] : scalar(0); });
     }
+    // OpenFOAM registers the limited flux (alphaPhi0.<phase1>; OpenFOAM 13/14
+    // alphaPhi.<phase1>), so function objects such as surfaceFieldValue can
+    // sample it.
+    alphaPhi10_->setName(apName);
+    ctx_->registry().add(*alphaPhi10_);
     alphaPhiCorr0_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi1Corr0", scalar(0));
 
     readRhoUDdt0();
@@ -1758,7 +1773,7 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
         }
     }
     // v2412 overset: sigma*K is a field result, interpolated at the acceptors.
-    if (overset_ && io::v2412Dialect() && !overset_->solving()) overset_->interpolate(sigmaK.internal().data());
+    if (overset_ && io::esiSince(2212) && !overset_->solving()) overset_->interpolateResult(sigmaK.internal().data());
     const auto sigmaKf = fv::fvc::interpolate(sigmaK);
     const std::string aName = alpha1_->name();
     const auto snA =

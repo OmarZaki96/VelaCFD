@@ -591,7 +591,7 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
 }
 
 void KOmegaSSTDES::deriveEpsilon(scalar* k, scalar* epsilon) {
-    if (!io::v2412Dialect()) return KOmegaSST::deriveEpsilon(k, epsilon);
+    if (!io::esiSince(2112)) return KOmegaSST::deriveEpsilon(k, epsilon);
     const scalar Ce = Ce_;
     const scalar* ki = k_.internal().data();
     const scalar* d = delta_.data();

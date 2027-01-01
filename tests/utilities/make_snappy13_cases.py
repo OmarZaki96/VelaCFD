@@ -19,7 +19,8 @@ off):
 the span case (insideSpan and outsideSpan regions with closeness fields),
 and snapped: surfaceSnap (explicit multi-region feature snapping),
 surfaceImplicit (implicit feature snapping, the snappyHexMeshDict.cfg
-default, with near-surface gap detection) and analyticSnap.
+default, with near-surface gap detection), analyticSnap and minVolScaled
+(analyticSnap with minVol 1e-4).
 
 With "control" the surface case's sphere wants level 3.
 """
@@ -560,6 +561,10 @@ def main():
         side_zone_layers_case(os.path.join(out, "sideZoneLayers"))
         poly_background_case(os.path.join(out, "polyBackground"))
         ball_zone_layers_case(os.path.join(out, "ballZoneLayers"))
+        analytic_case(os.path.join(out, "minVolScaled"), snap=True)
+        # (OpenFOAM 13 scales minVol by the cube of the mesh's smallest span)
+        with open(os.path.join(out, "minVolScaled", "system", "meshQualityDict"), "a") as f:
+            f.write("minVol 1e-4;\n")
         restore14_case(os.path.join(out, "restore14"))
 
 

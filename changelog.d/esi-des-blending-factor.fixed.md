@@ -1,0 +1,1 @@
+- `blendingFactor` of a DEShybrid scheme: the minimum face factor (not 1 - minimum) from ESI v2206, and over the internal faces only before v2412, as OpenFOAM's `fvc::cellReduce`; v2206 to v2406 cases took the boundary faces too (v2306 gave other cell counts). `momentum` reads `U`, `p` and `rho` in v1912 and every ESI release, with a notice where they name another field.

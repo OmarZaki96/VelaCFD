@@ -1,0 +1,1 @@
+- In ESI cases before v2406, face vector fields written by function objects (`surfaceInterpolate`'s `Uf`, for example) gave an empty patch the values of all its faces; they now write `nonuniform List<vector> 0()` as OpenFOAM does.

@@ -26,7 +26,8 @@
 # controls: the internal x velocity reversed (inflow and outflow faces
 # swapped) must FAIL, and so must omegaWallFunction with beta1 0.08 and the
 # run with outlet2's tangentialVelocity x 0.3 -> 0.33. Refusal check: the same case with an OpenFOAM 13
-# banner must refuse the missing value.
+# banner must refuse the missing value. A plain `coeffs` (OpenFOAM 13/14
+# read <method>Coeffs only) must stop decomposePar, as OpenFOAM 14 does.
 #
 # Usage: tests/utilities/of14_decompose_forms_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -133,4 +134,22 @@ elif grep -q "pressureInletOutletVelocity without a value" "$c/log.decomposePar"
 else
     echo "FAIL OpenFOAM 13 case: unexpected error"; tail -3 "$c/log.decomposePar"; fail=1
 fi
+# OpenFOAM 13/14 read <method>Coeffs only: with a plain `coeffs` OpenFOAM 14
+# stops (keyword n is undefined), and so must Vela. Must-fail control:
+# VELA_DECOMPOSE_FOUNDATION_COEFFS=1 (the old fallback) decomposes.
+plainCoeffs() {  # plainCoeffs <name> [env]: 0 when decomposePar stops
+    local c="$WORK/$1"
+    rm -rf "${c:?}"
+    python3 "$HERE/make_of14_decompose_forms_case.py" "$c"
+    sed -i 's/^simpleCoeffs/coeffs/' "$c/system/decomposeParDict"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
+    ! (cd "$c" && env ${2:-} "$BUILD/vela" decomposePar > log.decomposePar 2>&1) &&
+        grep -q "simpleCoeffs" "$c/log.decomposePar"
+}
+if plainCoeffs coeffs; then echo "ok   OpenFOAM 14 plain coeffs: decomposePar stops"; else
+    echo "FAIL OpenFOAM 14 plain coeffs accepted"; fail=1
+fi
+if plainCoeffs coeffsControl VELA_DECOMPOSE_FOUNDATION_COEFFS=1; then
+    echo "FAIL control: the coeffs fallback still stops"; fail=1
+else echo "ok   control: the coeffs fallback decomposes (must-fail)"; fi
 exit $fail

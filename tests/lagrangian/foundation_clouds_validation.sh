@@ -105,6 +105,14 @@
 # (see criticalCase): OpenFOAM 13/14's small and rootVSmall (the machine
 # epsilon and sqrt of the smallest double) in the parcel integrators and
 # the liquid heat capacity.
+# Case baffle: the drops box with a cyclic baffle across it at y = 0.04
+# (createZones + createBaffles, coincident halves) and two droplets
+# starting just above it: OpenFOAM 13's crossCyclic (the other half's
+# face, the tet point counted from its other end, reflected coordinates)
+# and cellPoint U across the baffle. Decomposed: bafflePar on 2
+# processors (2 1 1, the baffle split beside the cut) and baffleCut on 5
+# (1 5 1, the cut along the baffle: processorCyclic patches the parcels
+# cross and whose points the interpolation shares).
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -155,6 +163,7 @@ boundaryField
     walls { $5 }
     "(back|front)" { type symmetryPlane; }
     "(inlet|outlet)" { type zeroGradient; }
+    "baffle.*" { type cyclic; }
 }
 EOF
     } > "$1"
@@ -243,10 +252,11 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = cone ]; then kind=patch; steady=1; inj=cone; fi
     if [ "$kind" = steadyState ]; then kind=patch; steady=2; fi
     if [ "$kind" = two ]; then kind=drops; two=1; fi
-    local condense=0 local=0 rad=0
+    local condense=0 local=0 rad=0 baffle=0
     if [ "$kind" = condense ]; then kind=drops; condense=1; fi
     if [ "$kind" = local ]; then kind=spray; local=1; fi
     if [ "$kind" = rad ]; then kind=drops; rad=1; fi
+    if [ "$kind" = baffle ]; then kind=drops; baffle=1; fi
     local lookup=0
     if [ "$kind" = lookup ]; then kind=patch; lookup=1; fi
     local crit=0
@@ -440,6 +450,7 @@ EOF
     [ "$condense" = 1 ] && condenseCase "$c"
     [ "$local" = 1 ] && localCase "$c"
     [ "$crit" = 1 ] && criticalCase "$c"
+    [ "$baffle" = 1 ] && baffleCase "$c"
     return 0
 }
 
@@ -502,6 +513,35 @@ PY
     # TMax is the critical temperature, which they reach and keep.
     sed -i 's/^internalField uniform 473;/internalField uniform 800;/' "$1/0/T"
     sed -i 's/100000/5e+06/g' "$1/0/p"
+}
+
+baffleCase() {  # dir (after setUp drops): a cyclic baffle across the box at y = 0.04
+    local c=$1
+    { header dictionary createZonesDict
+      cat <<'EOF'
+below { type box; zoneType cell; box (-1 -1 -1) (1 0.04 1); }
+baffle { type face; cellFaces outerInternal; below; }
+EOF
+    } > "$c/system/createZonesDict"
+    { header dictionary createBafflesDict
+      cat <<'EOF'
+internalFacesOnly true;
+baffles
+{
+    baffle
+    {
+        type faceZone; zoneName baffle;
+        owner { name baffle0; type cyclic; neighbourPatch baffle1; }
+        neighbour { name baffle1; type cyclic; neighbourPatch baffle0; }
+    }
+}
+EOF
+    } > "$c/system/createBafflesDict"
+    # Two droplets start just above the baffle and fall through it (one
+    # off the processor cut of bafflePar); the third rebounds off the floor.
+    { header vectorField cloudPositions
+      echo '((0.052 0.0415 0.005) (0.03 0.043 0.0075) (0.07 0.005 0.005))'
+    } > "$c/constant/cloudPositions"
 }
 
 lookupCase() {  # dir (after setUp patch): lookup-table injection and the patch/face cloud functions
@@ -653,7 +693,7 @@ sources() {  # file massIn-condition massOut-condition
 
 GAS="T U p H2O rho"
 # name:base-case:processors:simple n
-PAR_CASES=${VELA_FCLOUD_PAR_CASES:-patchPar:patch:2:1_2_1 sprayPar:spray:4:2_2_1}
+PAR_CASES=${VELA_FCLOUD_PAR_CASES:-patchPar:patch:2:1_2_1 sprayPar:spray:4:2_2_1 bafflePar:baffle:2:2_1_1 baffleCut:baffle:5:1_5_1}
 # name:base-case: OpenFOAM 13 runs the case to $HALF and stores that output
 # (fields and parcels as OpenFOAM 13 writes them); OpenFOAM 13 and VelaCFD
 # both restart from it and run to $END.
@@ -679,7 +719,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState cone two lookup condense local rad critical}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState cone two lookup condense local rad critical baffle}
 # The steady (local time stepping) cases: no parcels to compare.
 steadyKind() { [ "$1" = steady ] || [ "$1" = steadyState ] || [ "$1" = cone ]; }
 CONE_PAR=${VELA_FCLOUD_CONE_PAR:-1}
@@ -705,6 +745,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         setUp "$WORK/$k" 350 "$k"
         (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 &&
             { [ ! -f system/createZonesDict ] || createZones > log.createZones 2>&1; } &&
+            { [ ! -f system/createBafflesDict ] || createBaffles -overwrite > log.createBaffles 2>&1; } &&
             foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $k"; exit 1; }
         if steadyKind "$k"; then
@@ -748,7 +789,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         rm -rf "${REF:?}/$k"
         setUp "$WORK/$k" 350 "$base"
         decompDict "$WORK/$k" "$np" "$n"
-        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 &&
+            { [ ! -f system/createZonesDict ] || createZones > log.createZones 2>&1; } &&
+            { [ ! -f system/createBafflesDict ] || createBaffles -overwrite > log.createBaffles 2>&1; } &&
+            decomposePar > log.decomposePar 2>&1 &&
             $MPIRUN -np "$np" foamRun -parallel > log.foamRun 2>&1 < /dev/null &&
             reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed for $k"; exit 1; }
         mkdir -p "$REF/$k"
@@ -885,6 +929,7 @@ PY
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
         { [ ! -f system/createZonesDict ] || "$BUILD/vela" createZones > log.createZones 2>&1; } &&
+        { [ ! -f system/createBafflesDict ] || "$BUILD/vela" createBaffles -overwrite > log.createBaffles 2>&1; } &&
         "$BUILD/vela" -strict > log.vela 2>&1) ||
         { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
 }
@@ -917,6 +962,8 @@ for e in $PAR_CASES; do
     setUp "$WORK/$k" 350 "$base"
     decompDict "$WORK/$k" "$np" "$n"
     (cd "$WORK/$k" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f system/createZonesDict ] || "$BUILD/vela" createZones > log.createZones 2>&1; } &&
+        { [ ! -f system/createBafflesDict ] || "$BUILD/vela" createBaffles -overwrite > log.createBaffles 2>&1; } &&
         "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
         $MPIRUN -np "$np" "$BUILD/vela" -parallel -strict -case "$WORK/$k" > log.vela 2>&1 < /dev/null &&
         "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||

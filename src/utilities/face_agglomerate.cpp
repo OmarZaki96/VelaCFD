@@ -478,7 +478,7 @@ int runFaceAgglomerate(const std::vector<std::string>& argv) {
                 const std::string tname = io::timeName(control.startTime, control);
                 fs::create_directories(caseRoot / tname / regionDir);
                 io::writeField((caseRoot / tname / regionDir / "facesAgglomeration").string(), f,
-                               (fs::path(tname) / regionDir).string(), wo);
+                               regionDir.empty() ? tname : (fs::path(tname) / regionDir).string(), wo);
             }
             globalOffset += cases[k].nCoarse;
         }

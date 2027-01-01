@@ -214,7 +214,11 @@ int runSetExprFields(const std::vector<std::string>& argv) {
         io::Case c(caseDir);
         const io::WriteOptions wo = c.control().writeOptions();
         const int precision = wo.precision > 0 ? wo.precision : 6;
-        const bool v24 = io::v2412Dialect();
+        // (ESI v2112 rewrote setExprFields: fieldMask, only the cells and
+        // coupled patches set, "values" in the log; v2106 already reads
+        // dimensions (dimension accepted), unit names and readFields.)
+        const bool v24 = io::esiSince(2112);
+        const bool v21 = io::esiSince(2106);
         // (Libraries change only how existing fields' patches are written:
         // refused when one is modified.)
         std::cout.precision(precision);
@@ -269,7 +273,7 @@ int runSetExprFields(const std::vector<std::string>& argv) {
         // time they are found and kept for the later times.
         std::vector<std::string> readNames;
         if (top.found("readFields")) {
-            if (!io::v2412Dialect()) io::refuse(kTool, dictPath + ": readFields (OpenFOAM v2412)");
+            if (!v21) io::refuse(kTool, dictPath + ": readFields (OpenFOAM v2106 and later)");
             readNames = top.get<std::vector<std::string>>("readFields");
         }
         std::map<std::string, VolFieldValues> loaded;
@@ -309,17 +313,17 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                     condition = expr::expandExpression(textOf(d, maskKey), d, nullptr, precision, kTool);
                     if (v24) condition = trimmed(condition);
                 }
-                const char* dimKey = v24 ? "dimensions" : "dimension";
+                const char* dimKey = !v21 ? "dimension" : (d.found("dimensions") || !d.found("dimension")) ? "dimensions" : "dimension";
                 const bool useDimension = d.found(dimKey);
                 io::DimensionSet dims;
                 if (useDimension) {
                     io::TokenStream ts(d.lookupStream(dimKey), dictPath + "/" + dimKey);
-                    if (!v24)
+                    if (!v21)
                         for (const io::Token& tok : d.lookupStream(dimKey))
                             if (tok.isWord()) io::refuse(kTool, "unit names in dimension");
                     dims = io::readDimensions(ts);
                 }
-                if (v24 && d.found("valuePatches") && !d.lookupStream("valuePatches").empty()) {
+                if (v21 && d.found("valuePatches") && !d.lookupStream("valuePatches").empty()) {
                     const io::TokenList& vp = d.lookupStream("valuePatches");
                     if (!(vp.size() == 2 && vp[0].isPunct('(') && vp[1].isPunct(')')))
                         io::refuse(kTool, "valuePatches in " + item.name);

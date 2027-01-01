@@ -201,7 +201,7 @@ name = "pyrolysisParallel"
 title = "Decomposed fireFoam pyrolysis regions (reactingOneDim and thermo panels coupled to the gas across processors, the moving PMMA panel, the film-covered panel) against OpenFOAM on 6 and 2 processes"
 shard = "solvers-2"
 script = "tests/combustion/pyrolysis_validation.sh"
-env = { VELA_CASES = "^(oppositeBurningPanelsPar|oppositeBurningPanelsThermoPar|flameSpreadWaterSuppressionPanelPar)$" }
+env = { VELA_CASES = "^(oppositeBurningPanelsPar|oppositeBurningPanelsThermoPar|simplePMMApanelPar|flameSpreadWaterSuppressionPanelPar)$" }
 estimate = 30
 
 [[gate]]
@@ -504,6 +504,13 @@ name = "v2412RefineMotionParallel"
 title = "OpenFOAM v2412 dynamicRefineFvMesh with a solvers motion list in a decomposed interFoam run (points0, fields, hexRef8 files, files of every write time) and reconstructParMesh + reconstructPar of the changed meshes against stored v2412 output"
 shard = "multiphase-a"
 script = "tests/multiphase/v2412_refine_motion_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412RefineRasParallel"
+title = "OpenFOAM v2412 interFoam with dynamicRefineFvMesh and kOmegaSST on 2 processors (omega pushed to processor neighbours after its wall update, ESI v2306+) against v2412's own decomposed run"
+shard = "multiphase-a"
+script = "tests/multiphase/v2412_refine_ras_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -851,6 +858,20 @@ name = "blockMesh2412"
 title = "blockMesh on OpenFOAM v2412 cases (arc origin form, v2412 arcs, grading forms, v2412 dictionary syntax, sphere/spheroid/cylinder/triSurfaceMesh projection, cyclicPeriodicAMI written form, cyclicACMI couples with blockages and a scale table) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/block_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "blockMeshEsi"
+title = "blockMesh on OpenFOAM v2212 and v2406 cases (the v2412 synthetic cases with each release's banner: projection, mergePatchPairs, #eval digits, AMI entries, zone files) against stored v2212/v2406 output"
+shard = "utilities"
+script = "tests/utilities/block_mesh_esi_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "mesherEsi"
+title = "extrudeMesh (surface extrusion), extrudeToRegionMesh (uniform mapped-wall offsets) and PDRblockMesh (outer regions) on OpenFOAM v2212 and v2406 cases against stored v2212/v2406 output"
+shard = "utilities"
+script = "tests/utilities/mesher_esi_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1506,10 +1527,10 @@ estimate = 1
 
 [[gate]]
 name = "of13EulerDecomposed"
-title = "OpenFOAM 13 multiphaseEuler decomposed on 2 processors (Grossetete: samePatch mappedValue as decomposePar writes it, a mapped inlet sampling another processor, wallDamped lift keeping the undamped value on processor faces) against OpenFOAM 13's own decomposed run"
+title = "OpenFOAM 13 multiphaseEuler decomposed on 2 processors (Grossetete: samePatch mappedValue as decomposePar writes it, a mapped inlet sampling another processor, wallDamped lift keeping the undamped value on processor faces; mixerVessel2DMRF: one pressure reference cell for the whole domain) against OpenFOAM 13's own decomposed run"
 shard = "compressible-1"
 script = "tests/multiphase/of13_euler_decomposed_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "of13EulerRestart"
@@ -1530,6 +1551,13 @@ name = "of13EulerMovingMesh"
 title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells, kOmegaSST water with its wall distance following the mesh, thermal phases) against stored OpenFOAM 13 results"
 shard = "compressible-1"
 script = "tests/multiphase/of13_euler_moving_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerDeforming"
+title = "OpenFOAM 13 multiphaseEuler on a deforming mesh (bubble column with a piston bottom: MULES old fractions in old volumes, sub-cycle volumes, phase turbulence ddt and div(U)) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_deforming_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1802,7 +1830,7 @@ estimate = 1
 
 [[gate]]
 name = "periodicAmi2412"
-title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results"
+title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results, and its v2006, v2112 and v2212 forms"
 shard = "heat-a"
 script = "tests/solvers/periodic_ami2412_validation.sh"
 estimate = 1
@@ -2086,6 +2114,20 @@ name = "foundationLts"
 title = "OpenFOAM 13 incompressibleFluid with local time stepping (localEuler, smoothed and damped rDeltaT) against stored OpenFOAM 13 results, serial and on 3 processors"
 shard = "heat-b"
 script = "tests/io/foundation_lts_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationLtsRestart"
+title = "OpenFOAM 13 and 14 multicomponentFluid with local time stepping restarted from a burning flame (no heat-release scale on the first step) against stored OpenFOAM 13 and 14 results"
+shard = "heat-b"
+script = "tests/io/foundation_lts_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationSplitTurbulence"
+title = "OpenFOAM 13/14 turbulence split, restarted and on skewed meshes (kOmegaSST, LRR, v2f, DeardorffDiffStress, shockFluid kOmegaSST and supersonicFreestream, transonic fluid; v2412 rhoCentralFoam and transonic rhoPimpleFoam) against stored OpenFOAM results"
+shard = "heat-a"
+script = "tests/models/foundation_split_turbulence_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -3616,6 +3658,13 @@ script = "tests/utilities/snappy_hex_mesh2606_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "snappyHexMeshEsi"
+title = "snappyHexMesh on v2212 and v2406 cases (each rule from the release that brought it: face splitting, layer outer iterations, feature-snap offsets, symmetryPlane normal, blockLevel gap wave, inverseDistance distances, warning lines) against stored v2212 and v2406 output"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh_esi_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "snappyLayersOuter2412"
 title = "snappyHexMesh layers in v2412 outer iterations (nOuterIter 3 on walls and a faceZone: slice thickness, layers carried between passes, faceZone points merged at the end, side-face zone flips) against stored v2412 output"
 shard = "utilities"
@@ -3918,7 +3967,7 @@ estimate = 1
 
 [[gate]]
 name = "of14XiFluid"
-title = "OpenFOAM 14 XiFluid (ubRhoThermo unburnt/burnt gases, bounded b predictor with MULES, h.u and h.b; RAS, transported Gulder/KTS Xi, Gulder flame speed, timed ignition and kernel correction; stratified uInhomogeneous/bInhomogeneous gases) on a 1-D flame and a 2-D turbulent kernel against stored OpenFOAM 14 fields"
+title = "OpenFOAM 14 XiFluid (ubRhoThermo unburnt/burnt gases, bounded b predictor with MULES, h.u and h.b; RAS, transported Gulder/KTS Xi, Gulder flame speed, timed ignition and kernel correction; stratified uInhomogeneous/bInhomogeneous gases; a 2-D engine on a moving multiValveEngine mesh with isothermal walls; uInhomogeneousEGR exhaust gas with an outlet (meanInletOutlet), kOmegaSST, viscous heating, limitTemperature per gas and repeated ignition with the EGR reset) on a 1-D flame and a 2-D turbulent kernel against stored OpenFOAM 14 fields"
 shard = "solvers-1"
 script = "tests/solvers/of14_xifluid_validation.sh"
 estimate = 1
@@ -4205,7 +4254,7 @@ estimate = 1
 
 [[gate]]
 name = "mrfPressureWork2412"
-title = "v2412 rhoSimpleFoam with an MRF zone: the energy equation's fvc::div(MRF.phi(), p) term, serial and on 2 processes, against OpenFOAM v2412; a missing div(phiMRF,p) stops"
+title = "MRF pressure-work term fvc::div(MRF.phi(), p): v2412 rhoSimpleFoam serial and on 2 processes against OpenFOAM v2412, a missing div(phiMRF,p) stops; no term in a v2312 case (against OpenFOAM v2212) nor in reactingParcelFoam (against OpenFOAM v2412)"
 shard = "compressible-2"
 script = "tests/solvers/mrf_pressure_work2412_validation.sh"
 estimate = 1
@@ -4317,7 +4366,7 @@ estimate = 1
 
 [[gate]]
 name = "cyclicCrossing2412"
-title = "OpenFOAM v2412 parcels crossing translational and rotational cyclics (serial, restarted, processorCyclic; cellPoint; DPMFoam two-way) against stored v2412 references"
+title = "OpenFOAM v2412 parcels crossing translational and rotational cyclics (serial, restarted, processorCyclic; cellPoint; DPMFoam two-way; MPPICFoam dual averaging and packing across cyclics; pair collisions across cyclics, serial and split; cellPoint interpolation across cyclics in split runs; reactingParcelFoam sector and internal cyclicAMI; split AMI refused) against stored v2412 references"
 shard = "compressible-1"
 script = "tests/lagrangian/cyclic_crossing_v2412_validation.sh"
 estimate = 3
@@ -4345,14 +4394,42 @@ estimate = 3
 
 [[gate]]
 name = "esiReleaseFunctions"
-title = "Function-object rules of ESI releases v2006-v2406 dated to the release that changed them (momentum field, forces layout, combined raw sets, sets interpolationScheme) against stored OpenFOAM v2012, v2106 and v2212 output, with must-fail banners"
+title = "Function-object rules of ESI releases v2006-v2406 dated to the release that changed them (momentum field, forces layout, combined raw sets, sets interpolationScheme, setFlow vortex2D, surface headers, ensight state file, raw streamlines) against stored OpenFOAM v2012, v2106 and v2212 output, with must-fail banners"
 shard = "heat-b"
 script = "tests/functionObjects/esi_release_functions_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "esiReleaseYPlus"
+title = "yPlus with nutkWallFunction walls: the viscous-sublayer branch from ESI v2112 (pisoFoam RAS cavity) against stored OpenFOAM v2106 and v2212 fields, with must-fail cross checks; LES epsilon and omega in turbulenceFields from v2112 (kEqn cavity, stored v2212 fields)"
+shard = "heat-b"
+script = "tests/functionObjects/esi_release_yplus_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "esiReleaseUtilities"
-title = "Utility rules of ESI releases v2006-v2406 dated to the release that changed them (topoSet hash and zone-set order, checkMesh -writeFields, foamToEnsight) against stored OpenFOAM v2006 and v2106 output, with must-fail banners"
+title = "Utility rules of ESI releases v2006-v2406 dated to the release that changed them (topoSet hash and zone-set order, binary set header, checkMesh -writeFields, foamToEnsight, setExprFields, setExprBoundaryFields) against stored OpenFOAM v2006, v2106 and v2212 output, with must-fail banners"
 shard = "heat-b"
 script = "tests/utilities/esi_release_utilities_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "coupledPatchSurfaceValue"
+title = "surfaceFieldValue of fluxes (phi, alphaPhi0.water) and fields on a cyclic patch, serial and on 2 processors, vs stored v2412 files"
+shard = "solvers-2"
+script = "tests/functionObjects/coupled_patch_surface_value_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "utilityFieldForms"
+title = "field files mesh utilities write back (renumberMesh): mixed evaluated again on reading (live v1912, stored v2412), v2412 atmBoundaryLayer inlets generic without atmosphericModels, with must-fail controls"
+shard = "heat-b"
+script = "tests/utilities/utility_field_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "esiReleaseDecomposeForms"
+title = "decomposePar/reconstructPar field files of ESI releases: Function1/fanCurve forms from v2106, mixed source from v2112, inletOutlet without a value from v2306, mappedField, point uniformFixedValue, reconstructed zero-size constant uniformValue (pitzDaily) against stored OpenFOAM v2106, v2212, v2306 and v2412 output, with must-fail cross checks"
+shard = "heat-b"
+script = "tests/utilities/esi_release_decompose_forms_validation.sh"
 estimate = 1
